@@ -1897,6 +1897,14 @@
   $("tabToday").onclick = () => router.go("#/");
   $("tabChildren").onclick = () => router.go("#/children");
   $("tabSettings").onclick = () => router.go("#/settings");
+  // ‘내 공부’: 보호자도 같은 앱 안에서 아이용 화면(세트·시험·찾기)으로 공부한다. 아이용 화면의 ‘보호자’ 탭으로 돌아온다.
+  // 문서를 떠나므로 해시 라우터의 미저장 확인(onRoute)을 거치지 않는다 — 여기서 직접 묻는다.
+  const leaveForStudy = (e) => {
+    if (SetEditor.isOpen() && !SetEditor.confirmDiscard()) { e?.preventDefault?.(); return; }
+    if (!e?.currentTarget?.href) location.href = "./";
+  };
+  $("tabStudy").onclick = leaveForStudy;
+  $("openChildApp").onclick = leaveForStudy;
   $("refreshFamily").onclick = () => {
     refreshAll({ force: true });
     const id = router.current.id;
