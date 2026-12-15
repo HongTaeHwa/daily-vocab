@@ -762,7 +762,8 @@ async function checkDaily(options = {}) {
   }
   const fresh = daily.childId === family.childId && daily.date === today;
   const throttled = Boolean(daily.lastCheckedAt) && Date.now() - Date.parse(daily.lastCheckedAt) < DAILY_CHECK_MS;
-  if (fresh && !options.force && daily.words.length && (daily.result || throttled || options.ignoreThrottle)) {
+  // 오늘 것이 있어도(끝낸 뒤에도, 앱을 새로 열 때도) 간격(10분)이 지나면 다시 확인한다: 보호자가 ‘오늘 것 다시 만들기’로 바꿨으면 새것을 받는다(2026-12-15)
+  if (fresh && !options.force && daily.words.length && throttled) {
     renderDailyCard();
     return;
   }
@@ -792,6 +793,8 @@ async function checkDaily(options = {}) {
       } else throw e;
     }
     const words = (Array.isArray(data?.words) ? data.words : []).filter((w) => w && typeof w.en === "string" && typeof w.ko === "string");
+    // 보호자가 다시 만들어 단어가 달라졌으면 이 기기의 끝낸 표시는 옛것의 결과라 버린다
+    const sameWords = daily.words.map((w) => w.en).join("|") === words.map((w) => w.en).join("|");
     daily = {
       ...emptyDaily(),
       childId: family.childId,
@@ -801,7 +804,7 @@ async function checkDaily(options = {}) {
       note: typeof data.note === "string" ? data.note : "",
       fetchedAt: now,
       lastCheckedAt: now,
-      result: (fresh && daily.result) || resultFrom(data.completed), // 다른 기기에서 풀었으면 그 결과를 보여 준다
+      result: (fresh && sameWords && daily.result) || resultFrom(data.completed), // 다른 기기에서 풀었으면 그 결과를 보여 준다
     };
     writeDaily();
   } catch (e) {
@@ -1169,7 +1172,7 @@ function initFamily() {
       if (e.data?.type !== "navigate") return;
       if (!sessionRunning) showView("home");
       fetchSettings({ force: true });
-      checkDaily({ ignoreThrottle: true });
+      checkDaily({ force: true }); // 📬 알림(새로 도착·다시 만든 것)을 눌렀다: 오늘 것이 있어도 바로 다시 받는다
     });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;

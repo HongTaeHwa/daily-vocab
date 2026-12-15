@@ -349,7 +349,7 @@
     renameChild: (id, name) => api.request(`/family/${enc(id)}/name`, { method: "POST", body: { name } }),
     regenCode: (id) => api.request(`/family/${enc(id)}/code`, { method: "POST", body: {} }),
     deleteChild: (id) => api.request("/family/" + enc(id), { method: "DELETE" }),
-    makeDaily: (id) => api.request("/daily/" + enc(id), { method: "POST", body: {}, timeout: DAILY_TIMEOUT_MS }),
+    makeDaily: (id, remake = false) => api.request("/daily/" + enc(id), { method: "POST", body: remake ? { remake: true } : {}, timeout: DAILY_TIMEOUT_MS }),
     // 종합 시험 보내기·거두기. 옛 Worker 에는 없다(404 not_found → ‘다시 배포’ 문구)
     sendExam: (id, body) => api.request(`/family/${enc(id)}/exam`, { method: "POST", body, timeout: SETS_TIMEOUT_MS }),
     deleteExam: (id) => api.request(`/family/${enc(id)}/exam`, { method: "DELETE" }),
@@ -1436,6 +1436,9 @@
     for (const w of words)
       box.append(h("div", { class: "daily-word" }, h("span", { class: "tag" + (w.kind === "review" ? " review" : "") }, w.kind === "review" ? "복습" : "새"), h("span", null, `${w.en} — ${w.ko}`)));
     $("dailySetBox").classList.toggle("hidden", !(today?.exists && words.length));
+    // 오늘 것이 있으면 같은 버튼이 ‘다시 만들기’(새로 만들어 아이 기기에 다시 보냄)
+    $("makeDailyNow").textContent = today?.exists ? "🔄 오늘 것 다시 만들기" : "오늘 것 지금 만들기";
+    $("makeDailyNow").dataset.remake = today?.exists ? "1" : "";
     $("saveDailyAsSet").disabled = setSending;
   };
   // 오늘의 단어를 세트로 저장해 보내기: 이름 ‘오늘의 단어 M/D’(그 오늘의 단어 날짜). 세트로만 저장하고 오늘의 단어 시험 기록과는 무관하다.
@@ -1511,17 +1514,21 @@
   $("makeDailyNow").onclick = async () => {
     const id = router.current.id;
     if (!id || !childById(id)) return;
+    const remake = $("makeDailyNow").dataset.remake === "1";
+    if (remake && !confirm(`오늘의 단어를 새로 만들어 ${childById(id).name}의 기기에 다시 보낼까요? 지금 것은 사라지고, 이미 풀었다면 완료 표시도 지워져요(시험 기록은 남아요).`)) return;
     $("makeDailyNow").disabled = true;
-    note(id, "planStatus", "info", "오늘의 단어를 만드는 중… (10초쯤 걸려요)");
+    note(id, "planStatus", "info", remake ? "오늘의 단어를 다시 만드는 중… (10초쯤 걸려요)" : "오늘의 단어를 만드는 중… (10초쯤 걸려요)");
     try {
-      const d = await api.makeDaily(id);
+      const d = await api.makeDaily(id, remake);
+      // 2026-12-15 전 Worker 는 remake 를 모르고 있던 것을 그대로 돌려준다
+      if (remake && !d?.remadeAt) throw new Error("서버가 아직 ‘다시 만들기’를 지원하지 않아요. Worker를 다시 배포해 주세요.");
       const words = Array.isArray(d?.words) ? d.words : [];
       const today = { date: d?.date || "", exists: true, words, note: d?.note || "", completed: d?.completed || null };
       store.patch((s) => ({
         details: s.details[id] ? { ...s.details, [id]: { ...s.details[id], today } } : s.details,
         children: s.children.map((c) => (c.id === id ? { ...c, today: { date: today.date, exists: true, count: words.length, completed: today.completed } } : c)),
       }));
-      const text = `오늘의 단어 ${words.length}개가 준비됐어요.` + (d?.note ? " " + d.note : "");
+      const text = (remake ? `오늘의 단어 ${words.length}개를 새로 만들어 보냈어요.` : `오늘의 단어 ${words.length}개가 준비됐어요.`) + (d?.note ? " " + d.note : "");
       note(id, "planStatus", "good", text);
       toast(text, "good");
     } catch (e) {
