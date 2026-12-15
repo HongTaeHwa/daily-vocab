@@ -73,6 +73,10 @@ code{background:#eef4ff;padding:1px 6px;border-radius:6px;font-size:13px}
 /* 아이들 목록 */
 .list-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-top:1px solid var(--border);background:none;padding:12px 4px;cursor:pointer;color:var(--ink);min-height:56px}
 .list-row:first-child{border-top:0}
+.list-item{display:flex;align-items:center;gap:8px;border-top:1px solid var(--border)}
+.list-item:first-child{border-top:0}
+.list-item .list-row{flex:1;min-width:0;width:auto;border-top:0}
+.list-item .row-delete-child{flex:none}
 .list-row .row-text{flex:1;min-width:0}
 .list-row strong{display:block;font-size:17px;color:var(--navy)}
 .list-row small{display:block;color:var(--muted);font-size:13px;overflow-wrap:anywhere}

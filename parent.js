@@ -789,6 +789,8 @@
   };
 
   // ===== [records] 아이들 목록 (#/children) · 아이 화면 (#/child/<id>) · 기록 탭 =====
+  // 목록의 ‘삭제’ 버튼: 그 아이의 설정 탭으로 가서 이름 확인 칸(#deleteConfirm)을 바로 연다(삭제 자체는 설정 탭의 두 단계 그대로).
+  let pendingDelete = "";
   views.children = () => {
     const s = store.get();
     const list = $("childrenList");
@@ -801,15 +803,33 @@
       const summary = devicesSummary(c);
       list.append(
         h(
-          "button",
-          { type: "button", class: "list-row", dataset: { child: c.id }, onclick: () => router.go(childPath(c.id)) },
+          "div",
+          { class: "list-item" },
           h(
-            "span",
-            { class: "row-text" },
-            h("strong", null, "🧒 " + c.name),
-            h("small", null, summary ? "연결 기기: " + summary : JOIN_CODE.test(c.joinCode || "") ? `아직 연결된 기기 없음 · 아이 코드 ${formatCode(c.joinCode)}` : "연결된 기기 정보 없음"),
+            "button",
+            { type: "button", class: "list-row", dataset: { child: c.id }, onclick: () => router.go(childPath(c.id)) },
+            h(
+              "span",
+              { class: "row-text" },
+              h("strong", null, "🧒 " + c.name),
+              h("small", null, summary ? "연결 기기: " + summary : JOIN_CODE.test(c.joinCode || "") ? `아직 연결된 기기 없음 · 아이 코드 ${formatCode(c.joinCode)}` : "연결된 기기 정보 없음"),
+            ),
+            h("span", { class: "chev", "aria-hidden": "true" }, "›"),
           ),
-          h("span", { class: "chev", "aria-hidden": "true" }, "›"),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn outline danger small row-delete-child",
+              dataset: { deleteChild: c.id },
+              "aria-label": c.name + " 삭제",
+              onclick: () => {
+                pendingDelete = c.id;
+                router.go(childPath(c.id, "settings"));
+              },
+            },
+            "삭제",
+          ),
         ),
       );
     }
@@ -1551,6 +1571,19 @@
     }
     $("deleteConfirmText").textContent = `지우려면 아이 이름 ‘${c.name}’을(를) 그대로 적고 ‘삭제’를 누르세요.`;
     $("deleteChildGo").disabled = tidy($("deleteConfirmName").value) !== c.name;
+    if (pendingDelete) {
+      const open = pendingDelete === c.id;
+      pendingDelete = "";
+      if (open) {
+        $("deleteConfirm").classList.remove("hidden");
+        $("deleteConfirmName").value = "";
+        $("deleteChildGo").disabled = true;
+        requestAnimationFrame(() => {
+          $("deleteConfirm").scrollIntoView({ block: "center" });
+          $("deleteConfirmName").focus({ preventScroll: true });
+        });
+      }
+    }
   };
   formResets.push(() => {
     delete $("renameChild").dataset.key;
