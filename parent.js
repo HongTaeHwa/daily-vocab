@@ -459,6 +459,7 @@
             questions: (Array.isArray(data?.questions) ? data.questions : []).filter((q) => q && typeof q === "object"),
             today: data?.today || null,
             exam: validExam(data?.exam), // 옛 Worker 는 보내지 않는다(null)
+            levelAnchor: validLevelAnchor(data?.levelAnchor), // 2026-12-15 전 Worker 는 보내지 않는다(null → 아이 기기가 보낸 앵커로 표시)
             fetchedAt: at,
             viewedAt: at,
           },
@@ -1402,14 +1403,26 @@
       (up ? `, 자주 틀린 단어 ${sug.missed}개` : "") +
       ` · 지금 수준 ‘${sug.from}’. 제안만 해요(‘적용’을 눌러야 바뀌어요).`;
   }
+  // 서버가 보낸 값만 쓴다: { source: "sets"|"device"|"none", sets: [이름], count }
+  function validLevelAnchor(a) {
+    if (!a || typeof a !== "object" || !["sets", "device", "none"].includes(a.source) || !Array.isArray(a.sets) || !Number.isInteger(a.count) || a.count < 0) return null;
+    return { source: a.source, sets: a.sets.filter((n) => typeof n === "string").slice(0, 5), count: a.count };
+  }
+  // 오늘의 단어 탭의 ‘수준 기준’ 줄(순수 함수). Worker 가 실제로 쓰는 기준(levelAnchor)을 보여 주고, 옛 Worker 면 아이 기기가 보낸 앵커(child.anchor)로.
+  function anchorLine(c, levelAnchor) {
+    const la = validLevelAnchor(levelAnchor);
+    if (la?.source === "sets" && la.count)
+      return `수준 기준 세트: ${la.sets.map((n) => n || "(이름 없음)").join(" · ")} · ${la.count}단어 (최근에 고친 교재 세트 ${la.sets.length}개에서 고르게 가져와요. ‘찾아본 단어’·‘복습’·‘오늘의 단어’ 세트는 빼요)`;
+    const anchor = c?.anchor;
+    return anchor?.words?.length
+      ? `수준 기준 세트: ${anchor.setName || "(이름 없음)"} · ${anchor.words.length}단어 (아이 기기가 기록을 보낼 때 최근 세트에서 가져와요)`
+      : "수준 기준 세트가 아직 없어요. 아이 기기가 기록을 한 번 보내면 최근 세트의 단어를 수준 기준으로 삼아요.";
+  }
   panels.daily = (c, d) => {
     const plan = planDefaults(c.plan);
     fillPlanForm(c);
     renderLevelSuggestion(c);
-    const anchor = c.anchor;
-    $("planAnchor").textContent = anchor?.words?.length
-      ? `수준 기준 세트: ${anchor.setName || "(이름 없음)"} · ${anchor.words.length}단어 (아이 기기가 기록을 보낼 때 최근 세트에서 가져와요)`
-      : "수준 기준 세트가 아직 없어요. 아이 기기가 기록을 한 번 보내면 최근 세트의 단어를 수준 기준으로 삼아요.";
+    $("planAnchor").textContent = anchorLine(c, d?.levelAnchor);
     const today = d?.today || mergeToday(null, c.today);
     const words = Array.isArray(today?.words) ? today.words : [];
     const box = $("dailyPreview");
@@ -1975,6 +1988,6 @@
     });
   }
   refreshParentPush();
-  window.ParentApp = Object.freeze({ store, router, computeStats, suggestLevel, streakFor, api });
+  window.ParentApp = Object.freeze({ store, router, computeStats, suggestLevel, streakFor, anchorLine, api });
   if (window.markVocabAppReady) window.markVocabAppReady();
 })();
