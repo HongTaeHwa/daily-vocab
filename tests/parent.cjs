@@ -334,6 +334,22 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   await waitFor(() => page.isVisible("#settings"), "settings screen");
   assert((await textHas("#parentState", "연결됨 · 아이 2명")) && (await page.inputValue("#parentServer")) === DEFAULT_SERVER, "parent state and server");
   assert((await page.getAttribute("#openChildApp", "href")) === "./", "child app link");
+  // ---- 내 공부 탭 → 아이용 화면(보호자 탭이 보임) → 보호자 탭으로 돌아오기 ----
+  assert((await page.isVisible("#tabStudy")) && (await textHas("#tabStudy", "내 공부")), "study tab in the parent app");
+  await page.click("#tabStudy");
+  await waitFor(() => page.evaluate(() => !location.pathname.endsWith("parent.html") && typeof defaultWords !== "undefined" && document.getElementById("home").classList.contains("active")), "study tab opens the child app home");
+  assert((await page.isVisible("#tabParent")) && (await textHas("#tabParent", "보호자")), "parent tab shown on the parent phone");
+  await page.click("#start");
+  await waitFor(() => page.isVisible("#quiz"), "quiz started from my study");
+  assert(await page.isHidden("#tabParent"), "parent tab hidden during a quiz");
+  page.once("dialog", (d) => d.accept());
+  await page.click("#backSettings");
+  await waitFor(() => page.isVisible("#tabParent"), "tabs back after stopping the quiz");
+  await page.click("#tabParent");
+  await waitFor(() => page.evaluate(() => location.pathname.endsWith("parent.html") && document.getElementById("today").classList.contains("active")), "parent tab returns to the parent app");
+  assert((await parentState()).parentCode === PARENT_CODE && (await page.evaluate(() => document.querySelectorAll("#familyOverview .child-card").length)) === 2, "parent app intact after studying");
+  await page.click("#tabSettings");
+  await waitFor(() => page.isVisible("#settings"), "settings screen again");
   await page.click("#checkApp");
   assert((await textHas("#appStatus", "앱 준비 완료")) && (await textHas("#appStatus", "편집기 연결됨")), "app check: " + (await text("#appStatus")));
   // ---- 🔔 알림(이 폰): 켜기 → 구독 본문(role parent·kinds·summaryHour) → 체크·시각 즉시 갱신 → 테스트 알림 → 새로고침 유지 → 끄기 → 다시 켜기 ----
