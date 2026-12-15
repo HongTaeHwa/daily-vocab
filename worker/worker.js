@@ -113,10 +113,17 @@ const DAILY_COUNT_MIN = 5;
 const DAILY_COUNT_MAX = 20;
 const DAILY_REVIEW_MAX = 3; // 하루치 중 복습(최근 틀린 단어) 수
 const DAILY_REVIEW_DAYS = 14;
-const DAILY_EXCLUDE_RECENT = 200; // 요청에 “최근에 이미 낸 단어”로 넣는 수
+const DAILY_REUSE_DAYS = 60; // 이 기간 안에 낸 단어만 새 단어에서 뺀다(그보다 오래된 단어는 다시 나올 수 있다)
+const DAILY_EXCLUDE_MAX = 1500; // 요청에 “최근에 이미 낸 단어”로 넣는 수 상한(60일 × 하루 20개보다 넉넉히 — 서버가 거르는 단어를 모두 알려 준다)
+const DAILY_FILL_DAYS = 60; // 새 단어가 모자랄 때 채울 틀린 단어를 찾는 기간
+const DAILY_FILL_SCAN = 30; // 모자랄 때 예전에 낸 단어의 뜻을 찾아 읽는 옛 오늘의 단어 수(날짜) 상한
 const DAILY_SERVED_MAX = 5000; // 아이별 ‘이미 낸 단어’ 보관 수
-const DAILY_ATTEMPTS = 2;
+const DAILY_ATTEMPTS = 3;
 const MAX_ANCHOR_WORDS = 60; // 교재 앵커: 아이 기기가 보내는 현재 세트 단어 수
+const ANCHOR_SETS = 3; // 수준 기준으로 쓰는 최근 교재 세트 수(서버에 세트가 있을 때. 한 세트의 주제에 몰리지 않게 여러 세트에서 고르게)
+// 수준 기준에서 빼는 세트: 아이가 찾아본 단어(id lookup), 보호자 앱이 만들어 보낸 ‘복습 M/D’·‘오늘의 단어 M/D’(교재가 아니라 틀린 단어·AI 가 낸 단어)
+const ANCHOR_SKIP_ID = "lookup";
+const ANCHOR_SKIP_NAME = /^(복습|오늘의 단어) \d{1,2}\/\d{1,2}/;
 const MAX_PLAN_BODY = 16 * 1024;
 const KST_OFFSET_MS = 9 * 3600000;
 const STUDY_DAYS_MAX = 400; // 아이 항목에 두는 ‘시험을 본 날’(한국 날짜) 수. 연속 학습(streakDays)은 이 안에서 센다(보호자 앱도 400일까지)
@@ -327,9 +334,10 @@ function pickGradeModel(env) {
 // 오늘의 단어: 수준 라벨 + 교재 앵커(지금 공부 중인 단어) + 제외 목록 + 복습 단어 → 새 단어 제안과 전체 정의.
 const DAILY_SYSTEM = `You create a short daily English vocabulary quiz for one Korean student. The user message gives the student's level, the words the student is currently studying (the "anchor" list, which shows the difficulty they already handle), words to avoid because they were used recently, review words to define exactly as given, and how many NEW words to propose.
 Rules for NEW words:
-- Choose words that are similar to or slightly harder than the anchor words and useful for Korean school English tests at the given level (textbook and academic vocabulary). Avoid rare, technical, archaic or slang words, proper nouns, abbreviations and phrases longer than two words. Use the base dictionary form in lowercase.
+- Choose words useful for Korean school English tests (textbook and academic vocabulary). Treat the given level as the center of a range, not a single point: about two thirds of the new words at that level and the rest one step harder (the next school stage). The anchor words only show the difficulty the student already handles; do not stay close to their topics or word families. Avoid rare, technical, archaic or slang words, proper nouns, abbreviations and phrases longer than two words. Use the base dictionary form in lowercase.
 - Never propose an anchor word, an avoid-list word, a review word, or another form of one of them (plural, -ing, -ed, -ly, -ness).
 - Vary parts of speech and topics across the list. Propose exactly the number of new words requested.
+- The avoid list can be long. When the most typical words for the level are already on it, keep going with other useful words of the same level instead of repeating a listed word.
 For every item, review words first and exactly as given, then the new words, output:
 - english: the word.
 - korean: its 1 to 3 most common meanings, in the form Korean vocabulary workbooks print them (verbs ending in 다, nouns as bare nouns, adjectives such as "행복한"), joined with " · ", most common first.
@@ -1103,46 +1111,57 @@ export class FamilyStore {
     if (old.length) await this.deleteMany(old);
     return pushed;
   }
-  // 복습(최근 14일 틀린 단어, 최대 3개) + 새 단어(Claude 제안에서 앵커·이미 낸 단어·규칙 위반을 걸러 채움).
-  // 모자란 새 단어를 다시 요청(2회차)하다 실패(시간 초과·거부 등)하면, 앞 회차에서 얻은 새 단어가 있으면 그것으로 만든다(하루 단어 수보다 적을 뿐).
-  // 1회차부터 실패하면 저장하지 않는다(아이 기기는 다음에 다시 열 때, 크론은 다음 시간에 다시 만든다).
+  // 복습(최근 14일 틀린 단어, 최대 3개) + 새 단어(Claude 제안에서 앵커·최근 60일 안에 낸 단어·규칙 위반을 걸러 채움).
+  // 하루 단어 수를 채우는 것이 먼저다(2026-12-15): AI 에게 서버가 거르는 단어를 모두 알려 주고(예전에는 최근 200개만 알려 줘 제안이 대부분 버려졌다),
+  // 60일이 지난 단어는 새 단어로 다시 나올 수 있으며, 그래도 모자라면 복습으로 채운다 — 최근 60일 틀린 단어 먼저, 그다음 가장 오래전에 낸 단어(뜻은 그날의 오늘의 단어에서).
+  // 다시 요청(2·3회차)하다 실패(시간 초과·거부 등)하면, 앞 회차에서 얻은 새 단어가 있으면 그것과 복습으로 만든다.
+  // 새 단어를 하나도 얻지 못한 채 실패하면 저장하지 않는다(아이 기기는 다음에 다시 열 때, 크론은 다음 시간에 다시 만든다).
   // origin 이 크론·보호자면 만든 뒤 아이 기기에 📬 도착 알림을 보낸다(아이 기기가 스스로 만든 때는 이미 앱을 보고 있으니 보내지 않는다. 알림은 응답 뒤에).
   async buildDaily(child, plan, date, origin = "child") {
     const childId = child.id;
     const prefix = this.recordPrefix(childId);
-    const since = new Date(Date.parse(date + "T00:00:00+09:00") - DAILY_REVIEW_DAYS * 86400000).toISOString();
-    const recent = [...(await this.storage.list({ prefix, start: prefix + since })).values()].reverse();
-    const review = [];
+    const dayStart = Date.parse(date + "T00:00:00+09:00");
+    const reviewSince = new Date(dayStart - DAILY_REVIEW_DAYS * 86400000).toISOString();
+    const fillSince = new Date(dayStart - DAILY_FILL_DAYS * 86400000).toISOString();
+    const recent = [...(await this.storage.list({ prefix, start: prefix + fillSince })).values()].reverse();
+    const review = []; // 오늘 복습으로 내는 틀린 단어(최근 14일, 최대 3개)
+    const spare = []; // 새 단어가 모자랄 때 채울 틀린 단어(최근 60일)
     const seen = new Set();
     outer: for (const r of recent) {
       for (const m of r.missed || []) {
         const k = String(m.en).toLowerCase();
         if (seen.has(k) || !WORD_PATTERN.test(m.en)) continue;
+        if (review.length < DAILY_REVIEW_MAX && String(r.completedAt) >= reviewSince) review.push({ en: m.en, ko: m.ko });
+        else if (spare.length < DAILY_COUNT_MAX) spare.push({ en: m.en, ko: m.ko });
+        else break outer;
         seen.add(k);
-        review.push({ en: m.en, ko: m.ko });
-        if (review.length >= DAILY_REVIEW_MAX) break outer;
       }
     }
     const served = (await this.storage.get("served:" + childId)) || { words: {} };
-    const servedSet = new Set(Object.keys(served.words));
-    const anchor = Array.isArray(child.anchor?.words) ? child.anchor.words : [];
+    const reuseFrom = new Date(Date.parse(date + "T00:00:00Z") - DAILY_REUSE_DAYS * 86400000).toISOString().slice(0, 10);
+    const recentServed = Object.entries(served.words)
+      .filter(([, d]) => d >= reuseFrom)
+      .sort((a, b) => b[1].localeCompare(a[1]));
+    const servedSet = new Set(recentServed.map(([w]) => w));
+    const anchor = await this.levelAnchor(child);
     const anchorSet = new Set(anchor.map((w) => w.toLowerCase()));
-    const avoid = Object.entries(served.words)
-      .sort((a, b) => b[1].localeCompare(a[1]))
-      .slice(0, DAILY_EXCLUDE_RECENT)
-      .map(([w]) => w);
+    const avoid = recentServed.slice(0, DAILY_EXCLUDE_MAX).map(([w]) => w);
     const need = Math.max(1, plan.dailyCount - review.length);
     const model = pickDailyModel(this.env);
     const fresh = [];
     const defined = new Map();
     const notes = [];
+    const stats = { attempts: 0, proposed: 0, used: 0, anchor: 0, invalid: 0 };
     for (let attempt = 0; attempt < DAILY_ATTEMPTS && fresh.length < need; attempt++) {
+      stats.attempts++;
+      // 다시 요청할 때는 모자라면 채울 틀린 단어의 뜻·발음도 함께 받아 둔다
+      const toDefine = attempt ? [...review, ...spare.slice(0, need - fresh.length)] : review;
       const outcome = await callAnthropic(this.env, model, {
         model,
         max_tokens: 8192,
         system: DAILY_SYSTEM,
         output_config: { effort: "medium", format: { type: "json_schema", schema: DEFINE_SCHEMA } },
-        messages: [{ role: "user", content: dailyUserMessage(plan.level, anchor, [...avoid, ...fresh.map((w) => w.en)], review, (need - fresh.length) * 2) }],
+        messages: [{ role: "user", content: dailyUserMessage(plan.level, anchor, [...avoid, ...fresh.map((w) => w.en)], toDefine, (need - fresh.length) * 2) }],
       });
       const parsed = outcome.failure
         ? null
@@ -1153,7 +1172,7 @@ export class FamilyStore {
       if (!parsed?.data) {
         const failure = outcome.failure || { status: parsed.status, body: parsed.body };
         if (!fresh.length) return { failure };
-        console.error("daily_partial", childId, attempt + 1, failure.status, fresh.length + "/" + need); // 앞 회차의 새 단어로 만든다
+        console.error("daily_partial", childId, attempt + 1, failure.status, fresh.length + "/" + need); // 앞 회차의 새 단어와 복습으로 만든다
         break;
       }
       for (const w of sanitizeWords(parsed.data)) {
@@ -1162,28 +1181,89 @@ export class FamilyStore {
           if (!defined.has(k)) defined.set(k, w);
           continue;
         }
-        if (!WORD_PATTERN.test(w.en) || servedSet.has(k) || anchorSet.has(k) || fresh.some((f) => f.en.toLowerCase() === k)) continue;
-        if (fresh.length < need) fresh.push(w);
+        stats.proposed++;
+        if (!WORD_PATTERN.test(w.en)) stats.invalid++;
+        else if (servedSet.has(k)) stats.used++;
+        else if (anchorSet.has(k)) stats.anchor++;
+        else if (fresh.length < need && !fresh.some((f) => f.en.toLowerCase() === k)) fresh.push(w);
       }
       const note = clean(parsed.data?.note);
       if (note) notes.push(note);
     }
-    if (!fresh.length && !review.length)
+    // 새 단어가 모자라면 복습으로 채운다: 틀린 단어 먼저, 그다음 가장 오래전에 낸 단어
+    const fill = [];
+    for (const s of spare) {
+      if (fresh.length + fill.length >= need) break;
+      const d = defined.get(s.en.toLowerCase());
+      if (d?.ko || s.ko) fill.push({ en: s.en, ko: d?.ko || s.ko, ipa: d?.ipa || "", aliases: d?.aliases || [] });
+    }
+    const taken = new Set([...seen, ...anchorSet, ...fresh.map((w) => w.en.toLowerCase())]);
+    const old = fresh.length + fill.length < need ? await this.servedWords(childId, served, need - fresh.length - fill.length, taken, date) : [];
+    fill.push(...old);
+    if (!fresh.length && !review.length && !fill.length)
       return { failure: { status: 422, body: { error: "empty", message: "오늘의 단어를 만들지 못했어요. 잠시 후 다시 시도해 주세요." + (notes.length ? " " + notes.join(" ") : "") } } };
     const words = [
       ...review.map((r) => {
         const d = defined.get(r.en.toLowerCase());
         return { en: r.en, ko: d?.ko || r.ko, ipa: d?.ipa || "", aliases: d?.aliases || [], kind: "review" };
       }),
+      ...fill.map((w) => ({ ...w, kind: "review" })),
       ...fresh.map((w) => ({ en: w.en, ko: w.ko, ipa: w.ipa, aliases: w.aliases, kind: "new" })),
     ].map((w, i) => ({ id: i + 1, ...w }));
     const daily = { childId, date, level: plan.level, model, createdAt: new Date().toISOString(), words, note: notes.join(" ") };
-    for (const w of fresh) served.words[w.en.toLowerCase()] = date;
+    // 다시 낸 옛 단어도 오늘 날짜로 바꿔 둔다(내일 같은 단어로 또 채우지 않게)
+    for (const w of [...fresh, ...old]) served.words[w.en.toLowerCase()] = date;
     const entries = Object.entries(served.words);
     if (entries.length > DAILY_SERVED_MAX) served.words = Object.fromEntries(entries.sort((a, b) => b[1].localeCompare(a[1])).slice(0, DAILY_SERVED_MAX));
     await this.storage.put({ [this.dailyKey(childId, date)]: daily, ["served:" + childId]: served });
+    // 단어는 남기지 않고 수만: 제안 수와 버려진 이유별 수(최근에 냄·교재 단어·형식), 새 단어·채운 복습 수
+    console.log("daily_built", childId, date, JSON.stringify({ count: words.length, plan: plan.dailyCount, new: fresh.length, review: review.length, fill: fill.length, avoid: avoid.length, ...stats }));
     if (origin === "cron" || origin === "parent") this.later("push_daily_failed", () => this.pushToChild(childId, "daily", PUSH_TEXT.daily(words)));
     return { daily };
+  }
+  // 수준 기준 단어(최대 60개). 서버에 아이의 세트가 있으면 최근에 고친 교재 세트 3개에서 고르게 뽑는다(찾아본 단어·복습·오늘의 단어 세트 제외).
+  // 예전에는 아이 기기가 보낸 ‘가장 최근에 고친 세트 하나’(child.anchor)만 써서, 단어를 찾아볼 때마다 갱신되는 ‘찾아본 단어’가 기준이 되거나 한 세트의 주제에 몰렸다.
+  // 서버에 쓸 세트가 없으면(세트 동기화 전 앱 등) 전처럼 child.anchor 를 쓴다.
+  async levelAnchor(child) {
+    const sets = (await this.storedSets(child.id))
+      .filter((s) => !s.deletedAt && s.id !== ANCHOR_SKIP_ID && !ANCHOR_SKIP_NAME.test(String(s.name || "")) && Array.isArray(s.words) && s.words.length)
+      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+      .slice(0, ANCHOR_SETS)
+      .map((s) => [...new Set(s.words.map((w) => clean(w?.en)).filter((w) => WORD_PATTERN.test(w)))]);
+    const out = [];
+    const has = new Set();
+    // 세트마다 돌아가며 하나씩(세트 안에서는 고르게 건너뛰며) 60개까지
+    const share = Math.ceil(MAX_ANCHOR_WORDS / Math.max(1, sets.length));
+    for (const words of sets) {
+      const step = Math.max(1, words.length / share);
+      for (let i = 0; i < words.length && Math.floor(i * step) < words.length; i++) {
+        const w = words[Math.floor(i * step)];
+        if (out.length >= MAX_ANCHOR_WORDS) break;
+        if (has.has(w.toLowerCase())) continue;
+        has.add(w.toLowerCase());
+        out.push(w);
+      }
+    }
+    if (out.length) return out;
+    return Array.isArray(child.anchor?.words) ? child.anchor.words : [];
+  }
+  // 가장 오래전에 낸 단어부터 limit 개를 뜻·발음과 함께 돌려준다(그 단어를 냈던 날의 오늘의 단어에서 찾는다. 못 찾은 단어는 건너뜀).
+  async servedWords(childId, served, limit, taken, today) {
+    const out = [];
+    const docs = new Map();
+    const oldest = Object.entries(served.words)
+      .filter(([w, d]) => !taken.has(w) && d !== today)
+      .sort((a, b) => a[1].localeCompare(b[1]));
+    for (const [word, day] of oldest) {
+      if (out.length >= limit) break;
+      if (!docs.has(day)) {
+        if (docs.size >= DAILY_FILL_SCAN) break;
+        docs.set(day, DATE_PATTERN.test(day) ? await this.storage.get(this.dailyKey(childId, day)) : null);
+      }
+      const found = (docs.get(day)?.words || []).find((w) => String(w.en).toLowerCase() === word);
+      if (found?.ko) out.push({ en: found.en, ko: found.ko, ipa: found.ipa || "", aliases: Array.isArray(found.aliases) ? found.aliases : [] });
+    }
+    return out;
   }
 }
 
