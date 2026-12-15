@@ -70,7 +70,7 @@
   //   fetchedAt, prefs:{ recordsSet, recordsDays, levelSuggestDismissed:{ [id]: 'YYYY-MM-DD' },
   //                      deviceId(이 폰의 알림 기기 id, 처음 켤 때 한 번 만든다), push:{deviceId, endpoint, kinds:{finish, summary}, summaryHour} | null(이 폰에서 켠 알림) } }
   // ‘더 보기’로 받은 옛 기록은 저장하지 않고 이 세션 동안만 olderPages(아래 [core] 불러오기)에 둔다.
-  const emptyState = () => ({ parentCode: "", server: AI_SERVER_DEFAULT, children: [], details: {}, fetchedAt: "", prefs: { recordsSet: "all", recordsDays: 30, levelSuggestDismissed: {}, deviceId: "", push: null } });
+  const emptyState = () => ({ parentCode: "", server: AI_SERVER_DEFAULT, children: [], details: {}, fetchedAt: "", prefs: { recordsSet: "all", recordsDays: 30, levelSuggestDismissed: {}, deviceId: "", push: null, selfChildId: "" } });
   function normalizeListChild(c) {
     return { ...c, records: (Array.isArray(c.records) ? c.records : []).filter(validRecord).sort(byNewest) };
   }
@@ -96,6 +96,7 @@
       if (p.levelSuggestDismissed && typeof p.levelSuggestDismissed === "object")
         for (const [id, day] of Object.entries(p.levelSuggestDismissed)) if (/^\d{4}-\d{2}-\d{2}$/.test(String(day))) s.prefs.levelSuggestDismissed[id] = day;
       if (typeof p.deviceId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(p.deviceId)) s.prefs.deviceId = p.deviceId;
+      if (typeof p.selfChildId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(p.selfChildId)) s.prefs.selfChildId = p.selfChildId; // ‘내 오늘의 단어’용 항목(보호자 자신)
       const push = p.push;
       if (push && typeof push === "object" && typeof push.deviceId === "string" && typeof push.endpoint === "string")
         s.prefs.push = {
@@ -1732,6 +1733,55 @@
     $("clearParent").disabled = !s.parentCode;
     if (document.activeElement !== $("parentServer")) $("parentServer").value = s.server;
     renderNotifyCard();
+    renderSelfCard();
+  };
+  // ✏️ 내 오늘의 단어(2026-12-15): 보호자도 오늘의 단어를 받는다. 서버에는 보통 아이와 같은 항목을 하나 만들고(이 폰의 prefs.selfChildId 로 기억),
+  // 오늘의 단어를 켠 뒤 이 폰의 ‘내 공부’(아이용 화면)를 그 항목의 전용 링크(?child=코드)로 연결한다. 수준·단어 수는 그 항목의 📬 오늘의 단어 탭에서.
+  let selfNote = null;
+  const selfChild = () => {
+    const s = store.get();
+    return (s.prefs.selfChildId && s.children.find((c) => c.id === s.prefs.selfChildId)) || null;
+  };
+  function renderSelfCard() {
+    const c = selfChild();
+    $("selfState").textContent = c ? "켜짐" : "꺼짐";
+    $("selfState").classList.toggle("ok", Boolean(c));
+    $("selfNameRow").classList.toggle("hidden", Boolean(c));
+    $("selfActions").classList.toggle("hidden", !c);
+    if (c) {
+      const plan = planDefaults(c.plan), linked = Object.keys(c.devices || {}).length;
+      $("selfText").textContent =
+        `‘${c.name}’(으)로 받아요 · ` + (plan.enabled ? `수준 ‘${plan.level}’ · 하루 ${plan.dailyCount}개 · 매일 ${hourLabel(plan.hour)}` : "오늘의 단어가 꺼져 있어요") +
+        (linked ? " · 내 공부에 연결됨" : " · 아직 내 공부에 연결하지 않았어요. 아래 ‘내 공부에 연결하기’를 눌러 주세요(처음이면 가족 접속 코드를 한 번 물어요).");
+      $("selfLink").href = c.joinCode ? linkFor(c.joinCode) : "./";
+    } else $("selfText").textContent = "보호자도 매일 오늘의 단어를 받아 ‘내 공부’에서 풀 수 있어요. 켜면 내 공부용 항목을 하나 만들어요(아이들 목록에 함께 보여요). 수준과 단어 수는 직접 정해요.";
+    setFeedback($("selfStatus"), selfNote?.kind || "info", selfNote?.text || "");
+  }
+  $("selfStart").onclick = async () => {
+    const name = tidy($("selfName").value).slice(0, 20) || "나";
+    $("selfStart").disabled = true;
+    selfNote = { kind: "info", text: "내 공부용 항목을 만드는 중…" };
+    renderSelfCard();
+    try {
+      const data = await api.createChild(name);
+      if (!validChild(data?.child)) throw Error("서버 응답이 올바르지 않아요.");
+      const id = data.child.id;
+      putChild({ ...data.child, records: [], today: null });
+      store.patch((s) => ({ prefs: { ...s.prefs, selfChildId: id } }));
+      putPlan(id, await api.savePlan(id, { enabled: true }), { enabled: true });
+      $("selfName").value = "";
+      selfNote = { kind: "good", text: `‘${name}’ 항목을 만들고 오늘의 단어를 켰어요. 수준을 정한 뒤 ‘내 공부에 연결하기’를 눌러 주세요.` };
+      toast(selfNote.text, "good");
+    } catch (e) {
+      selfNote = { kind: "bad", text: "켜지 못했어요: " + failure(e) };
+    } finally {
+      $("selfStart").disabled = false;
+      renderSelfCard();
+    }
+  };
+  $("selfPlan").onclick = () => {
+    const c = selfChild();
+    if (c) router.go(childPath(c.id, "daily"));
   };
   $("saveParent").onclick = () =>
     verifyAndSave($("parentCode"), $("saveParent"), $("parentStatus"), (text) => {
