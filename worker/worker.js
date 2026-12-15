@@ -726,7 +726,13 @@ export class FamilyStore {
       questions,
       today: { date: today, exists: Boolean(daily), words: daily?.words || [], note: daily?.note || "", completed: daily?.completed || null },
       exam: await this.examOf(childId), // 보호자가 보낸 종합 시험(없으면 null)
+      levelAnchor: await this.levelAnchorView(c), // 오늘의 단어가 실제로 쓰는 수준 기준(보호자 앱 ‘수준 기준’ 줄)
     });
+  }
+  // 보호자 앱에 보여 줄 수준 기준 요약(단어는 빼고 세트 이름과 수만): source "sets"(서버의 교재 세트) | "device"(아이 기기가 보낸 앵커) | "none"
+  async levelAnchorView(child) {
+    const a = await this.levelAnchor(child);
+    return { source: a.source, sets: a.sets, count: a.words.length };
   }
   async remove(childId) {
     const c = await this.storage.get("child:" + childId);
@@ -1233,7 +1239,7 @@ export class FamilyStore {
       .filter(([, d]) => d >= reuseFrom)
       .sort((a, b) => b[1].localeCompare(a[1]));
     const servedSet = new Set(recentServed.map(([w]) => w));
-    const anchor = await this.levelAnchor(child);
+    const anchor = (await this.levelAnchor(child)).words;
     const anchorSet = new Set(anchor.map((w) => w.toLowerCase()));
     const avoid = recentServed.slice(0, DAILY_EXCLUDE_MAX).map(([w]) => w);
     const need = Math.max(1, plan.dailyCount - review.length);
@@ -1311,7 +1317,7 @@ export class FamilyStore {
     if (origin === "cron" || origin === "parent") this.later("push_daily_failed", () => this.pushToChild(childId, "daily", PUSH_TEXT.daily(words)));
     return { daily };
   }
-  // 수준 기준 단어(최대 60개). 서버에 아이의 세트가 있으면 최근에 고친 교재 세트 3개에서 고르게 뽑는다(찾아본 단어·복습·오늘의 단어 세트 제외).
+  // 수준 기준 { source, sets: [세트 이름], words(최대 60개) }. 서버에 아이의 세트가 있으면 최근에 고친 교재 세트 3개에서 고르게 뽑는다(찾아본 단어·복습·오늘의 단어 세트 제외).
   // 예전에는 아이 기기가 보낸 ‘가장 최근에 고친 세트 하나’(child.anchor)만 써서, 단어를 찾아볼 때마다 갱신되는 ‘찾아본 단어’가 기준이 되거나 한 세트의 주제에 몰렸다.
   // 서버에 쓸 세트가 없으면(세트 동기화 전 앱 등) 전처럼 child.anchor 를 쓴다.
   async levelAnchor(child) {
@@ -1319,12 +1325,13 @@ export class FamilyStore {
       .filter((s) => !s.deletedAt && s.id !== ANCHOR_SKIP_ID && !ANCHOR_SKIP_NAME.test(String(s.name || "")) && Array.isArray(s.words) && s.words.length)
       .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
       .slice(0, ANCHOR_SETS)
-      .map((s) => [...new Set(s.words.map((w) => clean(w?.en)).filter((w) => WORD_PATTERN.test(w)))]);
+      .map((s) => ({ name: clean(s.name).slice(0, 120), words: [...new Set(s.words.map((w) => clean(w?.en)).filter((w) => WORD_PATTERN.test(w)))] }))
+      .filter((s) => s.words.length);
     const out = [];
     const has = new Set();
     // 세트마다 돌아가며 하나씩(세트 안에서는 고르게 건너뛰며) 60개까지
     const share = Math.ceil(MAX_ANCHOR_WORDS / Math.max(1, sets.length));
-    for (const words of sets) {
+    for (const { words } of sets) {
       const step = Math.max(1, words.length / share);
       for (let i = 0; i < words.length && Math.floor(i * step) < words.length; i++) {
         const w = words[Math.floor(i * step)];
@@ -1334,8 +1341,9 @@ export class FamilyStore {
         out.push(w);
       }
     }
-    if (out.length) return out;
-    return Array.isArray(child.anchor?.words) ? child.anchor.words : [];
+    if (out.length) return { source: "sets", sets: sets.map((s) => s.name), words: out };
+    const words = Array.isArray(child.anchor?.words) ? child.anchor.words : [];
+    return words.length ? { source: "device", sets: [clean(child.anchor.setName)], words } : { source: "none", sets: [], words: [] };
   }
   // 가장 오래전에 낸 단어부터 limit 개를 뜻·발음과 함께 돌려준다(그 단어를 냈던 날의 오늘의 단어에서 찾는다. 못 찾은 단어는 건너뜀).
   async servedWords(childId, served, limit, taken, today) {

@@ -363,6 +363,7 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
       today: { date: localDate(), exists: Boolean(d), words: d?.words || [], note: "", completed: d?.completed || null },
       questions: c.questions || [],
       ...examField(c),
+      ...(c.levelAnchor ? { levelAnchor: c.levelAnchor } : {}), // 아이 항목에 직접 넣으면 준다(없으면 2026-12-15 전 Worker 처럼 생략)
     });
   });
 

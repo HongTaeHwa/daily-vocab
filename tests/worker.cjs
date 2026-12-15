@@ -728,6 +728,7 @@ const { pathToFileURL } = require("url");
   data = await familyCase("/family/" + kid.id, { method: "GET", ...PARENT }, 200);
   assert.deepEqual(data.child.anchor.words, ["authority", "devote", "evident"], "anchor cleaned and deduped");
   assert.equal(data.child.anchor.setName, "중등 DAY05");
+  assert.deepEqual(data.levelAnchor, { source: "device", sets: ["중등 DAY05"], count: 3 }, "without server sets the device anchor is the level anchor");
   assert.deepEqual(data.child.plan, { enabled: false, level: "중2 상위권", dailyCount: 10, hour: 16, timeLimitSec: 0, setsLocked: false, remindHour: null }, "default plan");
   assert.equal(data.today.exists, false);
   await familyCase("/sync", { body: { child: kid, anchor: { words: "nope" } } }, 400, "anchor");
@@ -735,6 +736,7 @@ const { pathToFileURL } = require("url");
   await familyCase("/sync", { body: { child: kid, anchor: { setName: "", words: [] } } }, 200);
   data = await familyCase("/family/" + kid.id, { method: "GET", ...PARENT }, 200);
   assert.equal(data.child.anchor, undefined, "empty anchor clears the stored anchor");
+  assert.deepEqual(data.levelAnchor, { source: "none", sets: [], count: 0 }, "no level anchor at all");
   await familyCase("/sync", { body: { child: kid, anchor: { setName: "중등 DAY05", words: ["authority", "devote", "evident"] } } }, 200);
   await familyCase("/sync", { body: { child: kid } }, 200);
   data = await familyCase("/family/" + kid.id, { method: "GET", ...PARENT }, 200);
@@ -942,6 +944,8 @@ const { pathToFileURL } = require("url");
     "anchor = 20 words from each of the 3 most recent textbook sets: " + anchorSent.join(" "),
   );
   assert(anchorSent.includes("trioaa") && anchorSent.includes("triobc"), "anchor words are spread over the whole set");
+  // 보호자 상세 응답의 levelAnchor = 실제로 쓰는 기준(세트 이름·수, 단어는 없음)
+  assert.deepEqual((await familyCase("/family/" + poolKid.id, { method: "GET", ...PARENT }, 200)).levelAnchor, { source: "sets", sets: ["중등 DAY08", "중등 DAY07", "중등 DAY06"], count: 60 }, "detail carries the level anchor in use");
   assert.equal(data.words.length, 20);
   await familyCase("/family/" + poolKid.id, { method: "DELETE", ...PARENT }, 200);
   // 크론: 계획 시각(16시 KST)이 지나면 1회 생성, 다시 돌려도 중복 없음, 시각 전이면 생성 안 함, 계획 꺼진 아이는 건너뜀
