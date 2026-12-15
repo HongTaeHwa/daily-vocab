@@ -260,9 +260,25 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   await page.click("#savePlan");
   await waitFor(() => paths("/family/" + HANEUL + "/plan", "POST").length === 4, "second plan save");
   assert(paths("/family/" + HANEUL + "/plan", "POST")[3].body.level === "중3 상위권", "custom level sent");
+  // 오늘 것이 이미 있으니 같은 버튼이 ‘다시 만들기’: 확인 창을 취소하면 요청 없음, 확인하면 {remake:true}(보호자 코드) → 새 단어·완료 표시 지움
+  assert((await text("#makeDailyNow")).includes("오늘 것 다시 만들기"), "button offers a remake: " + (await text("#makeDailyNow")));
+  page.once("dialog", (d) => d.dismiss());
   await page.click("#makeDailyNow");
-  await waitFor(() => textHas("#planStatus", "준비됐어요"), "make-now reports the words");
-  assert(paths("/daily/" + HANEUL, "POST").length === 1 && paths("/daily/" + HANEUL, "POST")[0].passcode === PARENT_CODE, "make-now uses the parent code");
+  await new Promise((r) => setTimeout(r, 300));
+  assert(paths("/daily/" + HANEUL, "POST").length === 0, "cancelled remake sends nothing");
+  let remakeAsked = "";
+  page.once("dialog", (d) => {
+    remakeAsked = d.message();
+    d.accept();
+  });
+  await page.click("#makeDailyNow");
+  await waitFor(() => textHas("#planStatus", "새로 만들어 보냈어요"), "remake reports the words");
+  assert(remakeAsked.includes("다시 보낼까요") && remakeAsked.includes("하늘"), "remake confirm: " + remakeAsked);
+  assert(
+    paths("/daily/" + HANEUL, "POST").length === 1 && paths("/daily/" + HANEUL, "POST")[0].passcode === PARENT_CODE && paths("/daily/" + HANEUL, "POST")[0].body.remake === true,
+    "remake uses the parent code: " + JSON.stringify(paths("/daily/" + HANEUL, "POST")[0]?.body),
+  );
+  assert(Boolean(dailies.get(HANEUL + ":" + localDate()).remadeAt) && (await textHas("#dailyPreview", "아직 안")), "remade on the server, completion cleared: " + (await text("#dailyPreview")).slice(0, 60));
   await page.uncheck("#planEnabled");
   await page.click("#savePlan");
   await waitFor(() => textHas("#planStatus", "만들지 않아요"), "plan disabled message");
