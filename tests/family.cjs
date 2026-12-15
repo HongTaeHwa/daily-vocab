@@ -47,6 +47,7 @@ const { createFakeWorker } = require("./lib/fake-family-worker.cjs");
   await page.goto(url);
   await waitFor(() => page.evaluate(() => typeof defaultWords !== "undefined"), "child app loaded");
   assert((await page.$("#tabFamily")) === null && (await page.$("#family")) === null && (await page.$("#parentBox")) === null && (await page.$("#parentModeOff")) === null, "no parent mode in the child app");
+  assert(await page.isHidden("#tabParent"), "no parent tab on a child device (no parent code stored here)");
   // 하늘에게는 서버에 세트가 하나 있다(예제와 같은 단어, 이름만 다름). 연결하면 예제 대신 이 세트를 받는다.
   const exampleWords = await page.evaluate(() => defaultWords);
   children.get(HANEUL).setStore.set("haneul-day04", { id: "haneul-day04", name: "하늘 DAY04", words: exampleWords, updatedAt: "2026-10-01T00:00:00.000Z" });

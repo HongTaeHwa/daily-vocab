@@ -163,6 +163,18 @@ $("tabHome").addEventListener("click", () => showView("home"));
 $("tabLookup").addEventListener("click", () => showView("lookup"));
 $("tabHistory").addEventListener("click", () => showView("history"));
 $("tabSettings").addEventListener("click", () => showView("settings"));
+// ‘보호자’ 탭: 이 기기의 보호자 앱(parent.html)에 보호자 코드가 저장되어 있을 때만 보인다(보호자 폰에서 ‘내 공부’로 넘어온 경우).
+// 아이 기기에는 그 키가 없어 탭이 없다. 코드가 있는지만 보고 값은 쓰지 않는다.
+function renderParentTab() {
+  const parent = Shared.readJson("daily_vocab_parent_v1");
+  $("tabParent").classList.toggle("hidden", !(parent && typeof parent.parentCode === "string" && parent.parentCode));
+}
+$("tabParent").addEventListener("click", () => {
+  if (window.SetEditor?.isOpen() && !window.SetEditor.confirmDiscard()) return; // 저장하지 않은 세트 초안
+  location.href = "./parent.html";
+});
+window.addEventListener("pageshow", renderParentTab);
+renderParentTab();
 $("openSettings").addEventListener("click", () => showView("settings"));
 $("seeHistory").addEventListener("click", () => {
   $("historyFilter").value = "all"; // 홈 ‘최근 결과’의 전체 보기: 모든 세트·오늘의 단어·종합 시험
