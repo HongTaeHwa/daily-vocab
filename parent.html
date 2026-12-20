@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="영단어 보호자">
 <link rel="apple-touch-icon" href="./icons/parent-apple-touch-icon.png">
-<link rel="stylesheet" href="./parent.css?v=20261018-35">
+<link rel="stylesheet" href="./parent.css?v=20261018-37">
 </head>
 <body class="no-code">
 <header class="topbar">
@@ -289,6 +289,13 @@
     </div>
     <div id="notifyStatus" class="feedback info" role="status"></div>
   </div>
+  <div class="card" id="selfCard">
+    <h2 class="section-title">✏️ 내 오늘의 단어 <span id="selfState" class="pill">꺼짐</span></h2>
+    <p class="muted" id="selfText">보호자도 매일 오늘의 단어를 받아 ‘내 공부’에서 풀 수 있어요. 켜면 내 공부용 항목을 하나 만들어요(아이들 목록에 함께 보여요). 수준과 단어 수는 직접 정해요.</p>
+    <div class="controls" id="selfNameRow"><input id="selfName" type="text" maxlength="20" autocomplete="off" placeholder="이름 (비우면 ‘나’)" aria-label="내 공부용 이름"><button type="button" class="btn primary" id="selfStart">내 오늘의 단어 켜기</button></div>
+    <div class="actionbar hidden" id="selfActions"><a class="btn primary" id="selfLink" href="./">📲 내 공부에 연결하기</a><button type="button" class="btn outline" id="selfPlan">수준·단어 수 정하기</button></div>
+    <div id="selfStatus" class="feedback info" role="status"></div>
+  </div>
   <div class="card">
     <h2 class="section-title">📲 설치 · 아이용 앱</h2>
     <p class="muted">아이폰은 Safari 공유(⬆) → 홈 화면에 추가, 갤럭시는 Chrome 메뉴(⋮) → 홈 화면에 추가 또는 앱 설치로 이 보호자 앱을 설치할 수 있어요.</p>
@@ -296,7 +303,7 @@
   </div>
   <div class="card">
     <h2 class="section-title">ℹ️ 앱 정보</h2>
-    <div id="appStatus" role="status" class="muted">버전 20261018-35 · 화면을 준비하는 중…</div>
+    <div id="appStatus" role="status" class="muted">버전 20261018-37 · 화면을 준비하는 중…</div>
     <div class="actionbar"><button type="button" class="btn outline" id="refreshApp">새 버전 불러오기</button><button type="button" class="btn outline" id="checkApp">앱 점검</button></div>
   </div>
 </section>
@@ -311,7 +318,8 @@
 <div id="globalNotice" class="global-notice hidden" role="alert"></div>
 <script>
 (function () {
-  var release = '20261018-35';
+  var release = '20261018-37';
+  window.vocabRelease = release; // 자동 새 버전 확인(shared.js autoUpdate)·기기 목록의 옛 버전 표시가 읽는다
   var ready = false;
   var lastError = '';
   var banner = document.getElementById('appStatus');
@@ -345,8 +353,8 @@
   setTimeout(function () { if (!ready && !lastError) report('화면 초기화가 완료되지 않았습니다. 설정 → 새 버전 불러오기를 눌러 주세요.', true); }, 10000);
 })();
 </script>
-<script src="./shared.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./editor.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./parent.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./shared.js?v=20261018-37" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./editor.js?v=20261018-37" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./parent.js?v=20261018-37" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
 </body>
 </html>

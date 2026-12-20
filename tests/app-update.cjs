@@ -18,7 +18,7 @@ const { chromium } = require("playwright");
     }),
   );
   await p.goto(url);
-  if (!(await p.textContent("#appStatus")).includes("20261018-35"))
+  if (!(await p.textContent("#appStatus")).includes("20261018-37"))
     throw Error("version missing");
   await p.click("#createSet");
   await p.setInputFiles("#photos", {
@@ -45,12 +45,57 @@ const { chromium } = require("playwright");
   // 보호자 앱(parent.html)도 같은 릴리스: 버전 표시, 스크립트 3개(shared → editor → parent)·스타일의 ?v=, 앱 점검
   const parent = await context.newPage();
   await parent.goto(url + "parent.html");
-  if (!(await parent.textContent("#appStatus")).includes("20261018-35")) throw Error("parent version missing");
+  if (!(await parent.textContent("#appStatus")).includes("20261018-37")) throw Error("parent version missing");
   const parentAssets = await parent.evaluate(() => [...document.querySelectorAll("script[src], link[rel=stylesheet]")].map((e) => e.getAttribute("src") || e.getAttribute("href")));
-  if (JSON.stringify(parentAssets) !== JSON.stringify(["./parent.css?v=20261018-35", "./shared.js?v=20261018-35", "./editor.js?v=20261018-35", "./parent.js?v=20261018-35"]))
+  if (JSON.stringify(parentAssets) !== JSON.stringify(["./parent.css?v=20261018-37", "./shared.js?v=20261018-37", "./editor.js?v=20261018-37", "./parent.js?v=20261018-37"]))
     throw Error("parent assets: " + JSON.stringify(parentAssets));
   await parent.evaluate(() => document.getElementById("checkApp").click()); // 코드가 없으면 설정 화면이 숨어 있어 직접 누른다
   if (!(await parent.textContent("#appStatus")).includes("앱 준비 완료 · 편집기 연결됨")) throw Error("parent diagnostic: " + (await parent.textContent("#appStatus")));
+  // 새 버전 자동 받기: 화면으로 돌아올 때 이 페이지를 다시 받아 릴리스가 더 새것이면 다시 불러온다 — 시험 중에는 미루고, 끝난 뒤 홈에서
+  const auto = await context.newPage();
+  auto.on("dialog", (d) => d.accept());
+  let docRelease = "", probeRelease = "", probes = 0, loads = 0;
+  await auto.route(/\/daily-vocab\/(\?.*)?$/, async (r) => {
+    const isDoc = r.request().resourceType() === "document";
+    if (isDoc) loads++;
+    else probes++;
+    const res = await r.fetch();
+    const swap = isDoc ? docRelease : probeRelease;
+    const body = await res.text();
+    await r.fulfill({ response: res, body: swap ? body.split("20261018-37").join(swap) : body });
+  });
+  const back = () => auto.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const shown = () => auto.textContent("#appStatus");
+  await auto.goto(url);
+  await auto.waitForFunction(() => document.getElementById("appStatus").textContent.includes("준비 완료"));
+  await back();
+  await auto.waitForTimeout(400);
+  if (probes !== 1 || loads !== 1) throw Error("same release: one check, no reload: " + probes + "/" + loads);
+  await back();
+  await auto.waitForTimeout(200);
+  if (probes !== 1) throw Error("checked again within 10 minutes");
+  await auto.reload();
+  await auto.waitForFunction(() => document.getElementById("appStatus").textContent.includes("준비 완료"));
+  loads = 0;
+  docRelease = probeRelease = "20991231-1";
+  await auto.click("#start");
+  await back();
+  await auto.waitForTimeout(500);
+  if (loads !== 0 || !(await shown()).includes("20261018-37") || !(await auto.isVisible("#quiz"))) throw Error("reloaded during a quiz");
+  await auto.click("#backSettings");
+  await auto.evaluate(() => showView("home"));
+  await back();
+  await auto.waitForFunction(() => document.getElementById("appStatus").textContent.includes("20991231-1 · 준비 완료"));
+  if (loads !== 1 || !/update=/.test(auto.url())) throw Error("auto update after the quiz: " + loads + " " + auto.url());
+  // 다시 불러와도 옛 화면이면(캐시) 같은 릴리스로는 한 번만 시도한다
+  probeRelease = "20991231-2";
+  await back();
+  await auto.waitForFunction(() => window.vocabRelease === "20991231-1" && sessionStorage.getItem("daily_vocab_update_tried") === "20991231-2" && document.getElementById("appStatus").textContent.includes("준비 완료"));
+  await auto.waitForTimeout(300);
+  if (loads !== 2) throw Error("one reload for the newer release: " + loads);
+  await back();
+  await auto.waitForTimeout(500);
+  if (loads !== 2) throw Error("reload loop: " + loads);
   const failed = await context.newPage();
   await failed.route("**/sets.js?*", (r) => r.abort());
   await failed.goto(url);

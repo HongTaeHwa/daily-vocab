@@ -1830,14 +1830,17 @@ function pickExamWords(groups, count, pick, misses = new Map(), random = Math.ra
 }
 
 // 아이 기기 정보(선택). 형식이 틀리면 무시한다.
+const APP_RELEASE_PATTERN = /^\d{8}-\d{1,4}$/;
 function parseDevice(d) {
   if (!d || typeof d !== "object" || !CHILD_ID_PATTERN.test(String(d.id || ""))) return null;
-  return { id: d.id, label: clean(d.label).slice(0, MAX_DEVICE_LABEL) || "기기" };
+  const app = typeof d.app === "string" && APP_RELEASE_PATTERN.test(d.app) ? d.app : ""; // 앱 버전(선택, 형식이 틀리면 버림)
+  return { id: d.id, label: clean(d.label).slice(0, MAX_DEVICE_LABEL) || "기기", ...(app ? { app } : {}) };
 }
 function registerDevice(devices, device, now) {
   const next = { ...(devices || {}) };
   if (!device) return next;
-  next[device.id] = { label: device.label, joinedAt: next[device.id]?.joinedAt || now, lastSeenAt: now };
+  const app = device.app || next[device.id]?.app; // 옛 앱은 버전을 보내지 않는다: 알던 값을 둔다
+  next[device.id] = { label: device.label, joinedAt: next[device.id]?.joinedAt || now, lastSeenAt: now, ...(app ? { app } : {}) };
   const ids = Object.keys(next);
   if (ids.length > MAX_DEVICES)
     for (const id of ids.sort((a, b) => String(next[a].lastSeenAt).localeCompare(String(next[b].lastSeenAt))).slice(0, ids.length - MAX_DEVICES)) delete next[id];

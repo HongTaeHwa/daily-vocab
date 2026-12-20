@@ -177,7 +177,7 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
   const liveSets = (c) => [...c.setStore.values()].filter((s) => !s.deletedAt);
   const setSummary = (c) => liveSets(c).map((s) => ({ id: s.id, name: s.name, count: s.words.length, updatedAt: s.updatedAt })).sort((a, b) => a.name.localeCompare(b.name, "ko"));
   const touchDevice = (c, device) => {
-    if (device && device.id) c.devices[device.id] = { label: device.label || "기기", joinedAt: c.devices[device.id]?.joinedAt || now(), lastSeenAt: now() };
+    if (device && device.id) c.devices[device.id] = { label: device.label || "기기", joinedAt: c.devices[device.id]?.joinedAt || now(), lastSeenAt: now(), ...(device.app || c.devices[device.id]?.app ? { app: device.app || c.devices[device.id].app } : {}) };
   };
   const todayOf = (c, date) => {
     const d = dailies.get(c.id + ":" + date);
