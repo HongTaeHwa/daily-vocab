@@ -323,7 +323,7 @@ async function flushFamilySync(options = {}) {
       await familyRequest("/sync", {
         body: {
           child: { id: family.childId, name: family.childName },
-          device: { id: ensureDeviceId(), label: deviceLabel() },
+          device: deviceInfo(),
           records,
           sets: sets.map((s) => ({ name: s.name, count: s.words.length })),
           anchor: anchorPayload(),
@@ -421,7 +421,7 @@ async function syncSets(options = {}) {
     const deleted = family.setsDeleted.slice();
     const data = await familyRequest("/sets/" + encodeURIComponent(family.childId), {
       body: {
-        device: { id: ensureDeviceId(), label: deviceLabel() },
+        device: deviceInfo(),
         known: mine.map((s) => ({ id: s.id, updatedAt: s.updatedAt })),
         sets: dirty.map((s) => ({ id: s.id, name: s.name, words: s.words, updatedAt: s.updatedAt })),
         deleted,
@@ -508,7 +508,7 @@ async function joinChild(code) {
   $("joinChild").disabled = true;
   setFeedback($("familyStatus"), "info", "아이 코드를 확인하는 중…");
   try {
-    const data = await familyRequest("/join", { body: { code, device: { id: ensureDeviceId(), label: deviceLabel() } }, passcode });
+    const data = await familyRequest("/join", { body: { code, device: deviceInfo() }, passcode });
     const switching = family.childId && family.childId !== data.childId;
     family.childId = data.childId;
     family.childName = tidy(data.name).slice(0, 20) || "아이";
@@ -922,6 +922,11 @@ $("startExam").onclick = () => startExam();
 let notifyBusy = false, notifyRefreshing = false;
 let notifyNote = null; // #notifyHelp 에 보일 {kind, text}
 const pushDeviceInfo = () => ({ id: ensureDeviceId(), label: deviceLabel() });
+// 서버에 알리는 이 기기 정보: 앱 버전(app)은 보호자 앱의 기기 목록에 보인다(2026-12-20)
+function deviceInfo() {
+  const app = typeof window.vocabRelease === "string" && /^\d{8}-\d{1,4}$/.test(window.vocabRelease) ? window.vocabRelease : "";
+  return { id: ensureDeviceId(), label: deviceLabel(), ...(app ? { app } : {}) };
+}
 // 갤럭시 앱에 지금 보호자 설정의 시각을 알려 준다(로컬 알림 예약).
 function nativeSchedule() {
   const bridge = Shared.notify.native();

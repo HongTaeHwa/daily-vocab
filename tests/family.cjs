@@ -77,6 +77,7 @@ const { createFakeWorker } = require("./lib/fake-family-worker.cjs");
   await waitFor(() => statusHas("familyStatus", "마지막 전송"), "auto-joined after saving the passcode and registered");
   assert(joins().length === 1 && joins()[0].body.code === HANEUL_CODE && joins()[0].passcode === FAMILY_CODE, "join sent with the family code");
   const device = joins()[0].body.device;
+  assert(device.app === (await page.evaluate(() => window.vocabRelease)) && /^\d{8}-\d{1,4}$/.test(device.app), "join tells the server this device's app version: " + device.app);
   assert(/^[0-9a-f-]{36}$/.test(device.id) && typeof device.label === "string" && device.label.length > 0, "device id and label sent: " + JSON.stringify(device));
   assert(await page.isVisible("#linkedBox") && (await page.isHidden("#joinBox")), "linked box shown");
   assert((await page.textContent("#childName")) === "하늘", "child name from the server");
