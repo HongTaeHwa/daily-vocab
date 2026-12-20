@@ -829,6 +829,7 @@ function renderDailyCard() {
   card.classList.toggle("hidden", !show);
   if (!show) return;
   const total = daily.words.length, review = daily.words.filter((w) => w.kind === "review").length;
+  const looked = daily.words.filter((w) => w.kind === "lookup").length; // 아이가 찾아본 단어(2026-12-20)
   const label = dailyLabel(daily.date);
   if (daily.result) {
     const wrong = daily.result.total - daily.result.correct;
@@ -837,7 +838,7 @@ function renderDailyCard() {
     $("startDaily").textContent = "한 번 더 풀기";
   } else {
     $("dailyTitle").textContent = `📬 오늘의 단어 ${label}`;
-    $("dailyText").textContent = `새 단어 ${total - review}개` + (review ? ` + 복습 ${review}개` : "") + (daily.level ? ` · ${daily.level}` : "");
+    $("dailyText").textContent = `새 단어 ${total - review - looked}개` + (looked ? ` + 🔍 찾아본 단어 ${looked}개` : "") + (review ? ` + 복습 ${review}개` : "") + (daily.level ? ` · ${daily.level}` : "");
     $("startDaily").textContent = "▶ 풀기";
   }
   $("startDaily").disabled = sessionRunning;

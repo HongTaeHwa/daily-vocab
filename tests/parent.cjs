@@ -69,7 +69,7 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   haneul.plan = { enabled: true, level: "중2 상위권", dailyCount: 10, hour: 16 };
   haneul.anchor = { setName: "하늘 DAY04", words: ["authority", "devote", "indicate"] };
   haneul.levelAnchor = { source: "sets", sets: ["하늘 DAY06", "하늘 DAY05", "하늘 DAY04"], count: 60 }; // Worker 가 실제로 쓰는 수준 기준
-  const dailyWords = Array.from({ length: 10 }, (_, i) => ({ id: i + 1, en: "word" + i, ko: "뜻" + i, ipa: "", aliases: [], kind: i < 3 ? "review" : "new" }));
+  const dailyWords = Array.from({ length: 10 }, (_, i) => ({ id: i + 1, en: "word" + i, ko: "뜻" + i, ipa: "", aliases: [], kind: i < 3 ? "review" : i < 5 ? "lookup" : "new", ...(i === 5 ? { from: "word3" } : {}) })); // 복습 3 · 찾아본 단어 2 · 새 단어 5(첫 새 단어는 word3 과 비슷해서)
   dailies.set(HANEUL + ":" + localDate(), { childId: HANEUL, date: localDate(), level: "중2 상위권", words: dailyWords, note: "", completed: { recordId: "r1", correct: 7, total: 10, completedAt: minutesAgo(1) } });
   fake.seedChild(DUL, "둘째", DUL_CODE); // 아직 기기가 없다
   const parentState = () => page.evaluate(() => JSON.parse(localStorage.getItem("daily_vocab_parent_v1") || "null"));
@@ -213,6 +213,12 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   await waitFor(() => page.isVisible("#panelDaily"), "daily tab");
   await waitFor(() => page.evaluate(() => document.querySelectorAll("#dailyPreview .daily-word").length === 10), "preview lists today's words");
   assert((await page.$$eval("#dailyPreview .tag.review", (t) => t.length)) === 3 && (await textHas("#dailyPreview", "✅ 7 / 10 맞았어요")), "preview with review tags and completion");
+  assert(
+    (await page.$$eval("#dailyPreview .tag.lookup", (t) => t.map((x) => x.textContent).join())) === "찾음,찾음" &&
+      (await page.$$eval("#dailyPreview .from", (t) => t.map((x) => x.textContent).join())) === "🔍 word3" &&
+      (await textHas("#dailyMix", "🔍 아이가 찾아본 단어 2개 · 찾아본 단어와 비슷한 새 단어 1개")),
+    "preview marks looked-up words and the new word related to one",
+  );
   assert(await page.isVisible("#saveDailyAsSet"), "save-as-set shown when today's words exist");
   assert(await page.isHidden("#levelSuggest"), "no level suggestion for a mixed fortnight");
   await page.click("#saveDailyAsSet");
