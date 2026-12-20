@@ -106,7 +106,70 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DAILY_MODEL_DEFAULT = "claude-sonnet-5-5";
 // hour는 한국 시각, timeLimitSec 0 = 제한 없음(모든 시험에 적용), setsLocked = 아이 기기에서 세트 고치기 잠금,
 // remindHour = 공부 알림 시각(한국 시각 0~23, null 이면 끔: 그 시각까지 오늘 시험이 없으면 아이 기기에 알림 1번)
-const DAILY_DEFAULTS = { enabled: false, level: "중2 상위권", dailyCount: 10, hour: 16, timeLimitSec: 0, setsLocked: false, remindHour: null };
+// pointsEnabled = 포인트 사용(아이별, 기본 꺼짐), pointRate = 1P당 원(교환 비율), pointsSince = 켠 시각(그 뒤에 끝낸 시험만 적립)
+const DAILY_DEFAULTS = { enabled: false, level: "중2 상위권", dailyCount: 10, hour: 16, timeLimitSec: 0, setsLocked: false, remindHour: null, pointsEnabled: false, pointRate: 10, pointsSince: null };
+
+// ---- 포인트(docs/POINTS.md) ----
+// 적립은 서버가 한다: /sync 로 온 기록을 규칙에 따라 아이의 장부에 적는다(기기가 포인트를 주장하는 길은 없다).
+// 요약 points:<childId> = {balance, earned, redeemed, count, days(점수 포인트를 받은 한국 날짜), byDay{날짜: 그날 적립},
+//   slots{날짜: [그날 쓴 자리]}, exams[적립한 종합 시험 id], streakPaid{start, marks}, updatedAt}
+// 장부 pt:<childId>:<적은 시각>:<순번> = {id, at, day, kind, points(±), setName?, mode?, correct?, total?, score?, recordId?, away?, note?, won?, rate?, streak?}
+// 자리(같은 자리는 한 번만 = 중복 적립 방지): s.daily(오늘의 단어 날짜에) · s.set.<세트 이름+방식 해시> · a.review, 종합 시험은 exams 목록.
+const POINTS_PATH = /^\/points\/([A-Za-z0-9-]{8,64})$/; // 아이 기기의 포인트 화면(가족 코드)
+const CHILD_POINTS_PATH = /^\/family\/([A-Za-z0-9-]{8,64})\/points$/; // 보호자: 내역(GET)·교환·조정(POST)
+const POINT_RATES = [1, 5, 10, 20, 50, 100]; // 1P당 원
+const POINT_SCORE_TABLE = [[100, 10], [90, 8], [80, 6], [70, 4], [60, 2], [0, 1]]; // [처음 점수 이상, 포인트]
+const POINT_ACTIONS = { daily_done: 3, review: 2, exam_done: 5 }; // 오늘의 단어 끝까지·틀린 단어 다시 풀기·보호자 종합 시험 끝내기
+const POINT_STREAKS = [[3, 3], [7, 7], [14, 15], [30, 30]]; // [연속 일수, 보너스]. 30일 뒤에는 30일마다 POINT_STREAK_REPEAT
+const POINT_STREAK_REPEAT = 30;
+const POINT_SET_MIN = 10; // 세트 시험·아이가 만든 종합 시험은 이 문제 수 이상
+const POINT_SET_DAILY_MAX = 2; // 세트 시험 점수 포인트는 하루 이만큼
+const POINT_LATE_MS = 3 * 86400000; // 끝낸 지 이보다 오래된 기록은 적립하지 않는다(오프라인이던 기기가 늦게 올리는 것은 여기까지)
+const POINT_FUTURE_MS = 5 * 60000; // 끝낸 시각이 서버 시각보다 이만큼 넘게 미래면 적립하지 않는다(기기 시계)
+const POINT_SLOT_DAYS = 6; // 자리 기록을 두는 날 수(늦은 기록 인정 기간보다 넉넉히)
+const POINT_DAYS_MAX = 400;
+const POINT_BYDAY_MAX = 40;
+const POINT_EXAMS_MAX = 30;
+const POINT_PAGE = 50;
+const POINT_PAGE_MAX = 200;
+const MAX_POINT_ENTRIES = 2000; // 아이당 장부 항목 수(넘으면 오래된 것부터 지운다. 잔액은 요약에 남는다)
+const POINT_ADJUST_MAX = 10000;
+const POINT_NOTE_MAX = 60;
+const POINT_CURSOR = /^[0-9A-Za-z:.\-]{10,60}$/; // 내역 페이지의 before(항목 id)
+
+const pointsForScore = (score) => POINT_SCORE_TABLE.find(([min]) => score >= min)[1];
+const scoreOf = (r) => (r.total ? Math.round((r.correct / r.total) * 100) : 0); // 앱(pctOf)과 같은 반올림
+// 연속 일수 n 에서 받을 수 있는 보너스 기준들: 3·7·14·30, 그 뒤 60·90…
+function streakMarks(n) {
+  const marks = POINT_STREAKS.filter(([d]) => d <= n).map(([d, p]) => [d, p]);
+  for (let d = 30 + POINT_STREAK_REPEAT; d <= n; d += POINT_STREAK_REPEAT) marks.push([d, POINT_STREAK_REPEAT]);
+  return marks;
+}
+// 세트 이름 + 방식 → 짧은 자리 이름(그날 그 세트·그 방식의 첫 시험만 센다)
+function pointSlotHash(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+const shiftDay = (day, n) => new Date(Date.parse(day + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+function emptyPoints() {
+  return { balance: 0, earned: 0, redeemed: 0, count: 0, days: [], byDay: {}, slots: {}, exams: [], streakPaid: { start: null, marks: [] } };
+}
+
+// 보호자의 교환·조정(POST /family/<childId>/points): {type:"redeem", points: 1 이상, note?} | {type:"adjust", points: 0 아닌 ±정수, note(필수)}
+function parsePointAction(body) {
+  const type = body?.type;
+  if (type !== "redeem" && type !== "adjust") return { error: "type은 redeem(교환) 또는 adjust(조정)여야 합니다." };
+  const points = body.points;
+  const note = clean(body.note).slice(0, POINT_NOTE_MAX);
+  if (type === "redeem") {
+    if (!Number.isInteger(points) || points < 1 || points > 1000000) return { error: "교환할 포인트는 1 이상의 정수여야 합니다." };
+  } else {
+    if (!Number.isInteger(points) || points === 0 || Math.abs(points) > POINT_ADJUST_MAX) return { error: `조정 포인트는 0이 아닌 ±${POINT_ADJUST_MAX.toLocaleString("en-US")} 이하의 정수여야 합니다.` };
+    if (!note) return { error: "조정에는 사유를 적어 주세요." };
+  }
+  return { type, points, note };
+}
 const SETTINGS_PATH = /^\/settings\/([A-Za-z0-9-]{8,64})$/; // 아이 기기가 보호자 설정(제한 시간 등)을 받아 가는 경로
 const RECORDS_PATH = /^\/records\/([A-Za-z0-9-]{8,64})$/; // 아이 기기가 자기 기록의 서버 사본을 내려받는 경로(기록 복원, 가족 코드)
 const RECORDS_PAGE_MAX = 500; // GET /records 한 번에 돌려주는 기록 수 상한
@@ -572,6 +635,11 @@ export class FamilyStore {
     if (childSets && !childSets[2] && method === "POST") return this.putSet(childSets[1], await readBody());
     if (childSets && childSets[2] && method === "GET") return this.getSet(childSets[1], childSets[2]);
     if (childSets && childSets[2] && method === "DELETE") return this.deleteSet(childSets[1], childSets[2]);
+    const points = POINTS_PATH.exec(url.pathname);
+    if (points && method === "GET") return this.listPoints(points[1], url.searchParams);
+    const childPoints = CHILD_POINTS_PATH.exec(url.pathname);
+    if (childPoints && method === "GET") return this.listPoints(childPoints[1], url.searchParams);
+    if (childPoints && method === "POST") return this.pointAction(childPoints[1], await readBody());
     const exam = EXAM_PATH.exec(url.pathname);
     if (exam && method === "POST") return this.makeExam(exam[1], await readBody());
     if (exam && method === "DELETE") return this.removeExam(exam[1]);
@@ -683,7 +751,202 @@ export class FamilyStore {
     }
     // 🧒 시험 마침 알림은 응답 뒤에 보낸다: 보호자 기기가 여러 대이고 푸시 서비스가 느려도 아이 기기의 기록 보내기(20초 제한)가 실패로 보이지 않게
     this.later("push_finish_failed", () => this.notifyFinish({ id: child.id, name: next.name }, fresh, records.length));
-    return json(200, { ok: true, stored: records.length, trimmed, syncedAt: now });
+    // 포인트: 켜진 아이만. 적립이 실패해도 기록 저장은 성공이다(같은 기록을 다시 보내면 그때 적립된다 — 자리가 비어 있으므로).
+    let points = null;
+    try {
+      points = await this.awardPoints(next, records);
+    } catch (e) {
+      console.error("points_award_failed", e?.name || "", e?.message || "");
+    }
+    return json(200, { ok: true, stored: records.length, trimmed, syncedAt: now, ...(points ? { points } : {}) });
+  }
+  // ---- 포인트 ----
+  pointsKey(childId) {
+    return "points:" + childId;
+  }
+  pointPrefix(childId) {
+    return "pt:" + childId + ":";
+  }
+  async pointsState(childId) {
+    return { ...emptyPoints(), ...((await this.storage.get(this.pointsKey(childId))) || {}) };
+  }
+  // 앱에 주는 요약: 켜짐·교환 비율·잔액·오늘과 최근 7일 적립·연속 일수(점수 포인트를 받은 날 기준, 어제까지 이어져 있으면 유지).
+  pointsView(child, state, now = Date.now()) {
+    const plan = this.planOf(child);
+    const { date: today } = kstNow(now);
+    const s = streakOf(state.days);
+    let week = 0;
+    for (let i = 0; i < 7; i++) week += state.byDay[shiftDay(today, -i)] || 0;
+    return {
+      enabled: plan.pointsEnabled === true,
+      rate: plan.pointRate,
+      balance: state.balance,
+      earned: state.earned,
+      redeemed: state.redeemed,
+      today: state.byDay[today] || 0,
+      week,
+      streakDays: s.streakLastDay && s.streakLastDay >= shiftDay(today, -1) ? s.streakDays : 0,
+    };
+  }
+  async pointsOf(child) {
+    return this.pointsView(child, await this.pointsState(child.id));
+  }
+  // /sync 로 온 기록에서 포인트를 적는다. 돌려주는 값: 꺼져 있으면 null, 켜져 있으면 요약 + earned(방금 적은 항목).
+  async awardPoints(child, records) {
+    const plan = this.planOf(child);
+    if (!plan.pointsEnabled) return null;
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const state = await this.pointsState(child.id);
+    const slots = Object.fromEntries(Object.entries(state.slots).map(([d, list]) => [d, [...list]]));
+    const exams = [...state.exams];
+    const byDay = { ...state.byDay };
+    let days = [...state.days];
+    let streakPaid = { start: state.streakPaid?.start || null, marks: [...(state.streakPaid?.marks || [])] };
+    const entries = {};
+    const earned = [];
+    const add = (day, kind, points, extra = {}) => {
+      const id = now + ":" + String(earned.length).padStart(3, "0") + crypto.randomUUID().slice(0, 4);
+      const entry = { id, at: now, day, kind, points, ...extra };
+      entries[this.pointPrefix(child.id) + id] = entry;
+      earned.push(entry);
+      byDay[day] = (byDay[day] || 0) + points;
+    };
+    const exam = records.some((r) => r.exam) ? await this.examOf(child.id) : null;
+    const eligible = records
+      .filter((r) => {
+        const t = Date.parse(r.completedAt);
+        return !r.partial && (!plan.pointsSince || r.completedAt >= plan.pointsSince) && t <= nowMs + POINT_FUTURE_MS && t >= nowMs - POINT_LATE_MS;
+      })
+      .sort((a, b) => a.completedAt.localeCompare(b.completedAt)); // 먼저 끝낸 시험이 ‘처음’
+    for (const r of eligible) {
+      const day = kstDay(r.completedAt);
+      const score = scoreOf(r);
+      const info = { setName: r.setName, mode: r.mode, correct: r.correct, total: r.total, score, recordId: r.id, ...(r.awayCount ? { away: r.awayCount } : {}) };
+      const used = (d) => (slots[d] ||= []);
+      let scored = false;
+      if (r.review) {
+        // 틀린 단어 다시 풀기: 점수 포인트는 없고 하루 한 번 행동 포인트
+        if (!used(day).includes("a.review")) {
+          used(day).push("a.review");
+          add(day, "review", POINT_ACTIONS.review, info);
+        }
+      } else if (r.daily) {
+        // 오늘의 단어: 그 날짜 것 한 번(자정을 넘겨 끝낸 것까지). 처음 점수 + 끝까지 푼 행동 포인트
+        if (r.daily <= day && r.daily >= shiftDay(day, -1) && !used(r.daily).includes("s.daily")) {
+          used(r.daily).push("s.daily");
+          add(day, "score", pointsForScore(score), { ...info, daily: r.daily });
+          add(day, "daily_done", POINT_ACTIONS.daily_done, { daily: r.daily, recordId: r.id });
+          scored = true;
+        }
+      } else if (r.exam) {
+        // 보호자가 보낸 종합 시험: 지금 그 시험일 때 시험당 한 번
+        if (exam && exam.id === r.exam && !exams.includes(r.exam)) {
+          exams.push(r.exam);
+          add(day, "score", pointsForScore(score), { ...info, exam: r.exam });
+          add(day, "exam_done", POINT_ACTIONS.exam_done, { setName: r.setName, exam: r.exam, recordId: r.id });
+          scored = true;
+        }
+      } else if (r.total >= POINT_SET_MIN) {
+        // 세트 시험·아이가 만든 종합 시험: 그날 그 세트·그 방식의 첫 시험, 하루 POINT_SET_DAILY_MAX 개까지
+        const slot = "s.set." + pointSlotHash(r.mode + "|" + r.setName);
+        const list = used(day);
+        if (!list.includes(slot) && list.filter((s) => s.startsWith("s.set.")).length < POINT_SET_DAILY_MAX) {
+          list.push(slot);
+          add(day, "score", pointsForScore(score), info);
+          scored = true;
+        }
+      }
+      if (scored && !days.includes(day)) {
+        // 점수 포인트를 받은 새 날: 연속 일수가 기준(3·7·14·30…)에 닿았고 이번 연속에서 아직 안 줬으면 보너스
+        days = [...days, day].sort().slice(-POINT_DAYS_MAX);
+        let n = 1;
+        const last = days[days.length - 1];
+        while (n < days.length && days[days.length - 1 - n] === shiftDay(last, -n)) n++;
+        const start = shiftDay(last, -(n - 1));
+        // 늦게 올라온 기록이 빈 날을 메워 시작일이 앞당겨진 것은 같은 연속이다(이미 준 보너스 유지). 시작일이 뒤로 갔으면 끊겼다가 새로 시작한 것.
+        if (!streakPaid.start || start > streakPaid.start) streakPaid = { start, marks: [] };
+        else streakPaid = { start, marks: streakPaid.marks };
+        for (const [mark, bonus] of streakMarks(n)) {
+          if (streakPaid.marks.includes(mark)) continue;
+          streakPaid.marks.push(mark);
+          add(day, "streak", bonus, { streak: mark });
+        }
+      }
+    }
+    if (!earned.length) return { ...this.pointsView(child, state, nowMs), earned: [] };
+    const gained = earned.reduce((n, e) => n + e.points, 0);
+    const { date: today } = kstNow(nowMs);
+    const keepFrom = shiftDay(today, -POINT_SLOT_DAYS);
+    const next = {
+      ...state,
+      balance: state.balance + gained,
+      earned: state.earned + gained,
+      count: state.count + earned.length,
+      days,
+      byDay: Object.fromEntries(Object.entries(byDay).sort().slice(-POINT_BYDAY_MAX)),
+      slots: Object.fromEntries(Object.entries(slots).filter(([d]) => d >= keepFrom)),
+      exams: exams.slice(-POINT_EXAMS_MAX),
+      streakPaid,
+      updatedAt: now,
+    };
+    await this.putMany({ ...entries, [this.pointsKey(child.id)]: next });
+    if (next.count > MAX_POINT_ENTRIES) await this.trimPoints(child.id, next);
+    return { ...this.pointsView(child, next, nowMs), earned };
+  }
+  async trimPoints(childId, state) {
+    const all = await this.storage.list({ prefix: this.pointPrefix(childId) });
+    const extra = [...all.keys()].slice(0, Math.max(0, all.size - MAX_POINT_ENTRIES));
+    await this.deleteMany(extra);
+    await this.storage.put(this.pointsKey(childId), { ...state, count: all.size - extra.length });
+  }
+  // 포인트 내역(최신순). before = 앞 페이지 마지막 항목의 id(미포함). 아이 기기(GET /points/<id>, 가족 코드)와 보호자(GET /family/<id>/points)가 함께 쓴다.
+  async listPoints(childId, params) {
+    const c = await this.storage.get("child:" + childId);
+    if (!c) return json(404, { error: "unknown_child", message: "그 아이의 기록이 없습니다." });
+    const before = params.get("before") || "";
+    if (before && !POINT_CURSOR.test(before)) return json(400, { error: "bad_request", message: "before가 올바르지 않습니다." });
+    const limit = intParam(params, "limit", 1, POINT_PAGE_MAX, POINT_PAGE);
+    if (limit === undefined) return json(400, { error: "bad_request", message: `limit는 1~${POINT_PAGE_MAX} 사이의 정수여야 합니다.` });
+    const prefix = this.pointPrefix(childId);
+    const listed = [...(await this.storage.list({ prefix, reverse: true, limit: limit + 1, ...(before ? { end: prefix + before } : {}) })).values()];
+    return json(200, { points: await this.pointsOf(c), entries: listed.slice(0, limit), more: listed.length > limit, serverTime: new Date().toISOString() });
+  }
+  // 보호자의 교환(잔액에서 빼고 그때의 비율로 금액을 남긴다)·조정(±, 사유 필수, 잔액은 0 아래로 내려가지 않는다). 포인트가 꺼져 있어도 된다(남은 잔액 교환).
+  async pointAction(childId, body) {
+    const c = await this.storage.get("child:" + childId);
+    if (!c) return json(404, { error: "unknown_child", message: "그 아이의 기록이 없습니다. 목록을 새로고침해 주세요." });
+    const parsed = parsePointAction(body);
+    if (parsed.error) return json(400, { error: "bad_request", message: parsed.error });
+    const state = await this.pointsState(childId);
+    const plan = this.planOf(c);
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    let delta;
+    if (parsed.type === "redeem") {
+      if (parsed.points > state.balance)
+        return json(400, { error: "not_enough_points", message: `포인트가 모자라요. 지금 ${state.balance.toLocaleString("en-US")}P 있어요.` });
+      delta = -parsed.points;
+    } else {
+      delta = Math.max(parsed.points, -state.balance);
+      if (delta === 0) return json(400, { error: "not_enough_points", message: "뺄 포인트가 없어요." });
+    }
+    const id = now + ":x" + crypto.randomUUID().slice(0, 6);
+    const entry = {
+      id, at: now, day: kstNow(nowMs).date, kind: parsed.type, points: delta,
+      ...(parsed.note ? { note: parsed.note } : {}),
+      ...(parsed.type === "redeem" ? { rate: plan.pointRate, won: parsed.points * plan.pointRate } : {}),
+    };
+    const next = {
+      ...state,
+      balance: state.balance + delta,
+      redeemed: state.redeemed + (parsed.type === "redeem" ? parsed.points : 0),
+      count: state.count + 1,
+      updatedAt: now,
+    };
+    await this.putMany({ [this.pointPrefix(childId) + id]: entry, [this.pointsKey(childId)]: next });
+    if (next.count > MAX_POINT_ENTRIES) await this.trimPoints(childId, next);
+    return json(200, { ok: true, points: this.pointsView(c, next, nowMs), entry });
   }
   async markDaily(childId, r) {
     const key = this.dailyKey(childId, r.daily);
@@ -717,7 +980,7 @@ export class FamilyStore {
       let records = [...(await this.storage.list({ prefix, start: prefix + since })).values()].reverse();
       if (records.length < SUMMARY_MIN_RECORDS)
         records = [...(await this.storage.list({ prefix, reverse: true, limit: SUMMARY_MIN_RECORDS })).values()];
-      children.push({ ...this.childView(c), today: await this.todayOf(c.id, today), records });
+      children.push({ ...this.childView(c), today: await this.todayOf(c.id, today), records, points: await this.pointsOf(c) });
     }
     children.sort((a, b) => String(a.name).localeCompare(String(b.name), "ko"));
     return json(200, { children, serverTime: new Date().toISOString() });
@@ -752,6 +1015,7 @@ export class FamilyStore {
       questions,
       today: { date: today, exists: Boolean(daily), words: daily?.words || [], note: daily?.note || "", completed: daily?.completed || null },
       exam: await this.examOf(childId), // 보호자가 보낸 종합 시험(없으면 null)
+      points: await this.pointsOf(c), // 포인트 요약(켜짐·교환 비율·잔액·오늘·최근 7일·연속)
       levelAnchor: await this.levelAnchorView(c), // 오늘의 단어가 실제로 쓰는 수준 기준(보호자 앱 ‘수준 기준’ 줄)
     });
   }
@@ -769,7 +1033,8 @@ export class FamilyStore {
     const questionKeys = [...(await this.storage.list({ prefix: this.questionPrefix(childId) })).keys()];
     const pushKeys = [...(await this.storage.list({ prefix: this.pushPrefix("child", childId) })).keys()]; // 이 아이 기기들의 알림 구독
     const sentKeys = [...(await this.storage.list({ prefix: "sent:" + childId + ":" })).keys()];
-    await this.deleteMany([...keys, ...dailies, ...setKeys, ...questionKeys, ...pushKeys, ...sentKeys, "served:" + childId, this.examKey(childId), "child:" + childId, ...(c.joinCode ? ["code:" + c.joinCode] : [])]);
+    const pointKeys = [...(await this.storage.list({ prefix: this.pointPrefix(childId) })).keys(), this.pointsKey(childId)]; // 포인트 장부·요약
+    await this.deleteMany([...pointKeys, ...keys, ...dailies, ...setKeys, ...questionKeys, ...pushKeys, ...sentKeys, "served:" + childId, this.examKey(childId), "child:" + childId, ...(c.joinCode ? ["code:" + c.joinCode] : [])]);
     await this.storage.put("gone:" + childId, { deletedAt: new Date().toISOString() }); // 연결돼 있던 기기의 /sync 가 아이를 되살리지 못하게 묘비를 남긴다
     return json(200, { ok: true, deleted: keys.length });
   }
@@ -820,7 +1085,7 @@ export class FamilyStore {
       return json(404, { error: "unknown_code", message: "그 아이 코드를 찾을 수 없어요. 보호자 폰의 아이들 탭에서 코드를 다시 확인해 주세요." });
     const now = new Date().toISOString();
     await this.storage.put("child:" + c.id, { ...c, devices: registerDevice(c.devices, parseDevice(body?.device), now), updatedAt: now });
-    return json(200, { ok: true, childId: c.id, name: c.name, ...this.deviceSettingsOf(c), exam: await this.examOf(c.id) });
+    return json(200, { ok: true, childId: c.id, name: c.name, ...this.deviceSettingsOf(c), exam: await this.examOf(c.id), points: await this.pointsOf(c) });
   }
   // 아이 기기가 받아 가는 보호자 설정: 문제당 제한 시간, 세트 수정 잠금, 오늘의 단어 켜짐·시각, 공부 알림 시각. 오늘의 단어 계획(plan)에 함께 저장돼 있다.
   // (오늘의 단어·공부 알림 시각은 아이 앱의 알림 상태 문구와 갤럭시 앱의 로컬 알림 시각에 쓴다)
@@ -838,7 +1103,7 @@ export class FamilyStore {
   async settings(childId) {
     const c = await this.storage.get("child:" + childId);
     if (!c) return json(404, { error: "unknown_child", message: "그 아이의 기록이 없습니다." });
-    return json(200, { childId, name: c.name, ...this.deviceSettingsOf(c), exam: await this.examOf(childId) });
+    return json(200, { childId, name: c.name, ...this.deviceSettingsOf(c), exam: await this.examOf(childId), points: await this.pointsOf(c) });
   }
   // 기록 복원(아이 기기, 가족 코드): 서버에 있는 이 아이의 압축 기록을 돌려준다. 새 기기나 다시 설치한 앱이 기록 탭을 채우는 데 쓴다.
   // since(ISO)가 있으면 그 시각부터(포함) 오름차순으로 limit개(앱은 마지막 completedAt을 다음 since로 넘기며 id로 겹침을 걸러낸다), 없으면 최신순 limit개.
@@ -1042,7 +1307,7 @@ export class FamilyStore {
     if (parsed.error) return json(400, { error: "bad_request", message: parsed.error });
     const next = { ...c, plan: parsed.plan, updatedAt: new Date().toISOString() };
     await this.storage.put("child:" + childId, next);
-    return json(200, { ok: true, child: this.childView(next) });
+    return json(200, { ok: true, child: this.childView(next), points: await this.pointsOf(next) });
   }
   async getDaily(childId, dateParam) {
     const c = await this.storage.get("child:" + childId);
@@ -1504,6 +1769,16 @@ function parsePlan(body, current) {
     if (h !== null && (!Number.isInteger(h) || h < 0 || h > 23)) return { error: "공부 알림 시각(remindHour)은 없음(null) 또는 0~23시여야 합니다." };
     plan.remindHour = h;
   }
+  if (body?.pointsEnabled !== undefined) {
+    // 포인트 사용: 켜는 순간부터 끝낸 시험만 적립한다(켜기 전 기록은 대상이 아니다). 끄면 적립만 멈추고 잔액·내역은 남는다.
+    if (typeof body.pointsEnabled !== "boolean") return { error: "포인트 사용(pointsEnabled)은 true 또는 false여야 합니다." };
+    if (body.pointsEnabled && !plan.pointsEnabled) plan.pointsSince = new Date().toISOString();
+    plan.pointsEnabled = body.pointsEnabled;
+  }
+  if (body?.pointRate !== undefined) {
+    if (!POINT_RATES.includes(body.pointRate)) return { error: `교환 비율(pointRate)은 1P당 ${POINT_RATES.join("·")}원 중 하나여야 합니다.` };
+    plan.pointRate = body.pointRate;
+  }
   plan.updatedAt = new Date().toISOString();
   return { plan };
 }
@@ -1629,6 +1904,7 @@ function parseSync(body) {
         : {}),
       ...(Number.isInteger(r.timeouts) && r.timeouts > 0 ? { timeouts: Math.min(r.timeouts, 2000) } : {}), // 제한 시간 초과로 모름 처리된 문제 수
       ...(Number.isInteger(r.aiPass) && r.aiPass > 0 ? { aiPass: Math.min(r.aiPass, 2000) } : {}), // AI 2차 채점이 정답으로 인정한 문제 수
+      ...(r.review === true ? { review: true } : {}), // 오답 복습(틀린 단어 다시 풀기) 시험: 포인트의 행동 적립에 쓴다
     });
   }
   let sets;
@@ -1897,13 +2173,13 @@ function parsePushRequest(action, body) {
 }
 
 // /sync, /join, /sets, /daily…, /family…, /push… 처리. 오늘의 단어 생성 외에는 Anthropic을 부르지 않는다.
-// kind: sync·join·sets·daily·settings·records(가족 또는 보호자 코드) / view(보호자 코드만: 기록 보기·‘더 보기’ 페이지·삭제·아이 만들기·계획·코드·이름·세트·종합 시험)
+// kind: sync·join·sets·daily·settings·records·points(가족 또는 보호자 코드; 포인트 교환·조정은 view) / view(보호자 코드만: 기록 보기·‘더 보기’ 페이지·삭제·아이 만들기·계획·코드·이름·세트·종합 시험)
 //       push(알림: 키는 두 코드 모두, 아이 기기 구독은 가족 코드, 보호자 구독은 보호자 코드만. VAPID 키가 없으면 503 push_unconfigured)
 async function family(request, env, path, cors) {
   if (!env.APP_PASSCODE)
     return json(500, { error: "misconfigured", message: "AI 서버에 비밀값(APP_PASSCODE)이 설정되지 않았습니다." }, cors);
   const kind =
-    path === "/sync" ? "sync" : path === "/join" ? "join" : SETS_PATH.test(path) ? "sets" : DAILY_PATH.test(path) ? "daily" : SETTINGS_PATH.test(path) ? "settings" : RECORDS_PATH.test(path) ? "records" : PUSH_PATH.test(path) ? "push" : "view";
+    path === "/sync" ? "sync" : path === "/join" ? "join" : SETS_PATH.test(path) ? "sets" : DAILY_PATH.test(path) ? "daily" : SETTINGS_PATH.test(path) ? "settings" : RECORDS_PATH.test(path) ? "records" : POINTS_PATH.test(path) ? "points" : PUSH_PATH.test(path) ? "push" : "view";
   const setsRoute = kind === "sets" || (kind === "view" && CHILD_SETS_PATH.test(path)); // 세트 본문은 크다(2MB까지)
   if (kind === "view" && !env.PARENT_PASSCODE)
     return json(500, {
@@ -2406,6 +2682,8 @@ export default {
       (CHILDREN_PATH.test(path) && request.method === "POST") ||
       (CHILD_ACTION_PATH.test(path) && request.method === "POST") ||
       (EXAM_PATH.test(path) && ["POST", "DELETE"].includes(request.method)) ||
+      (POINTS_PATH.test(path) && request.method === "GET") ||
+      (CHILD_POINTS_PATH.test(path) && ["GET", "POST"].includes(request.method)) ||
       (path === "/join" && request.method === "POST") ||
       (SETS_PATH.test(path) && request.method === "POST") ||
       (CHILD_SETS_PATH.test(path) && ["GET", "POST", "DELETE"].includes(request.method)) ||

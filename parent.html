@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="영단어 보호자">
 <link rel="apple-touch-icon" href="./icons/parent-apple-touch-icon.png">
-<link rel="stylesheet" href="./parent.css?v=20261018-34">
+<link rel="stylesheet" href="./parent.css?v=20261018-35">
 </head>
 <body class="no-code">
 <header class="topbar">
@@ -73,6 +73,7 @@
       <button type="button" class="subtab" id="subDaily" data-tab="daily"><span class="ico">📬</span>오늘의 단어</button>
       <button type="button" class="subtab" id="subSettings" data-tab="settings"><span class="ico">🔗</span>설정</button>
       <button type="button" class="subtab" id="subQuestions" data-tab="questions"><span class="ico">📷</span>질문</button>
+      <button type="button" class="subtab" id="subPoints" data-tab="points"><span class="ico">🪙</span>포인트</button>
     </nav>
   </div>
 
@@ -194,6 +195,66 @@
     <p class="muted">아이가 찾기 탭의 ‘문제 물어보기’로 AI 선생님에게 물은 문제예요. 사진은 저장되지 않고 어떤 문제를 무엇 때문에 물었는지 요약만 남아요.</p>
     <div id="childQuestions"></div>
   </div>
+
+  <div class="card child-panel" id="panelPoints">
+    <div id="pointsOld" class="hidden">
+      <h3 class="section-title">🪙 포인트</h3>
+      <p class="muted">포인트는 AI 서버(Worker)를 새 버전으로 다시 배포하면 쓸 수 있어요.</p>
+    </div>
+    <div id="pointsMain">
+      <h3 class="section-title">🪙 포인트 <span class="pill" id="pointsState">꺼짐</span></h3>
+      <div class="point-total"><strong id="pointsBalance">0P</strong><span id="pointsWon"></span></div>
+      <p id="pointsStats" class="muted"></p>
+      <div class="box">
+        <h3 class="section-title">⚙️ 설정</h3>
+        <label class="check"><input type="checkbox" id="pointsEnabled"> 포인트 사용</label>
+        <div class="controls"><label for="pointsRate">교환 비율</label><select id="pointsRate"></select></div>
+        <p class="muted">켜면 그때부터 아이가 끝낸 시험이 쌓여요(켜기 전 기록은 세지 않아요). 끄면 쌓이는 것만 멈추고 잔액과 내역은 남아요. 비율을 바꾸면 다음 교환부터 적용돼요.</p>
+        <div id="pointsSetStatus" class="feedback info" role="status"></div>
+        <details class="help point-rules">
+          <summary>포인트는 이렇게 쌓여요</summary>
+          <table>
+            <tr><th>처음 푼 점수</th><th>포인트</th></tr>
+            <tr><td>100점</td><td>10P</td></tr>
+            <tr><td>90점대</td><td>8P</td></tr>
+            <tr><td>80점대</td><td>6P</td></tr>
+            <tr><td>70점대</td><td>4P</td></tr>
+            <tr><td>60점대</td><td>2P</td></tr>
+            <tr><td>60점 미만</td><td>1P</td></tr>
+          </table>
+          <ul>
+            <li>그 시험을 <b>처음 끝낸 점수</b>만 세요. 다시 풀어도 포인트는 그대로예요.</li>
+            <li>오늘의 단어는 하루 한 번, 보호자가 보낸 종합 시험은 시험마다 한 번.</li>
+            <li>세트 시험은 10문제 이상, 그날 그 세트·그 방식의 첫 시험만, 하루 2개까지.</li>
+            <li>오늘의 단어 끝까지 풀기 +3P · 틀린 단어 다시 풀기 +2P(하루 한 번) · 보호자 종합 시험 끝내기 +5P</li>
+            <li>연속 공부 3일 +3P · 7일 +7P · 14일 +15P · 30일 +30P(그 뒤 30일마다 +30P)</li>
+            <li>문제 중 화면 이탈이 있던 시험은 내역에 ⚠️로 보여요. 필요하면 아래 ‘조정’으로 바로잡아 주세요.</li>
+          </ul>
+        </details>
+      </div>
+      <div class="box">
+        <h3 class="section-title">🎁 교환</h3>
+        <div class="controls"><input id="redeemPoints" type="number" inputmode="numeric" min="1" step="1" placeholder="포인트" aria-label="교환할 포인트"><input id="redeemNote" type="text" maxlength="60" autocomplete="off" placeholder="메모 (예: 현금, 용돈에 더함)" aria-label="교환 메모"><button type="button" class="btn small primary" id="redeemGo">교환했어요</button></div>
+        <p id="redeemWon" class="muted"></p>
+        <p class="muted">돈이나 선물은 직접 주고, 여기에는 기록만 남겨요. 적으면 잔액에서 빠지고 아이 앱의 포인트 내역에 보여요.</p>
+        <div id="redeemStatus" class="feedback info" role="status"></div>
+      </div>
+      <div class="box">
+        <details id="adjustBox" class="help">
+          <summary>포인트 더하기·빼기 (조정)</summary>
+          <div class="controls"><input id="adjustPoints" type="number" inputmode="numeric" step="1" placeholder="+10 또는 -10" aria-label="조정할 포인트"><input id="adjustNote" type="text" maxlength="60" autocomplete="off" placeholder="사유 (아이 앱에 보여요)" aria-label="조정 사유"><button type="button" class="btn small" id="adjustGo">적기</button></div>
+          <p class="muted">칭찬 선물로 더하거나 잘못 쌓인 포인트를 뺄 때 써요. 잔액은 0 아래로 내려가지 않아요.</p>
+        </details>
+        <div id="adjustStatus" class="feedback info" role="status"></div>
+      </div>
+      <div class="box">
+        <h3 class="section-title">📒 내역</h3>
+        <div id="pointsLedgerStatus" class="feedback info" role="status"></div>
+        <div id="pointsLedger"></div>
+        <div class="actionbar"><button type="button" class="btn small outline hidden" id="pointsMore">⬇ 더 보기</button></div>
+      </div>
+    </div>
+  </div>
 </section>
 
 <!-- 세트 편집 (#/child/<id>/sets/<new|세트 id>): 안쪽 화면은 editor.js(SetEditor.mount)가 만든다 -->
@@ -235,7 +296,7 @@
   </div>
   <div class="card">
     <h2 class="section-title">ℹ️ 앱 정보</h2>
-    <div id="appStatus" role="status" class="muted">버전 20261018-34 · 화면을 준비하는 중…</div>
+    <div id="appStatus" role="status" class="muted">버전 20261018-35 · 화면을 준비하는 중…</div>
     <div class="actionbar"><button type="button" class="btn outline" id="refreshApp">새 버전 불러오기</button><button type="button" class="btn outline" id="checkApp">앱 점검</button></div>
   </div>
 </section>
@@ -250,7 +311,7 @@
 <div id="globalNotice" class="global-notice hidden" role="alert"></div>
 <script>
 (function () {
-  var release = '20261018-34';
+  var release = '20261018-35';
   var ready = false;
   var lastError = '';
   var banner = document.getElementById('appStatus');
@@ -284,8 +345,8 @@
   setTimeout(function () { if (!ready && !lastError) report('화면 초기화가 완료되지 않았습니다. 설정 → 새 버전 불러오기를 눌러 주세요.', true); }, 10000);
 })();
 </script>
-<script src="./shared.js?v=20261018-34" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./editor.js?v=20261018-34" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./parent.js?v=20261018-34" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./shared.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./editor.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./parent.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
 </body>
 </html>

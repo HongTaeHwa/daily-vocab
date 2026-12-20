@@ -1,8 +1,8 @@
 // 가짜 가족 Worker — tests/family.cjs · daily.cjs · parent.cjs · parent-sets.cjs 공용. Playwright 라우트로 worker/worker.js 의 FamilyStore 역할을 흉내 낸다.
 // 라우트: /join /settings/<id> /records/<id> /sync /sets/<id> /daily/<id> /grade /recognize /define /push/(key|subscribe|unsubscribe|test), 보호자 /family /family/<id> /family/<id>/records /family/children
-//        /family/<id>/(plan|code|name) /family/<id>/sets(/<setId>) /family/<id>/exam. 질문(/tutor 의 FamilyStore /question)은 seedChild 뒤 child.questions 에 직접 넣는다.
+//        /family/<id>/(plan|code|name) /family/<id>/sets(/<setId>) /family/<id>/exam /points/<id> /family/<id>/points. 질문(/tutor 의 FamilyStore /question)은 seedChild 뒤 child.questions 에 직접 넣는다.
 //
-// const fake = await createFakeWorker(page, { server, familyCode, parentCode, setSync, daily, recordsPageSize, pagedDetail, detailPageSize, newWords, push, exam });
+// const fake = await createFakeWorker(page, { server, familyCode, parentCode, setSync, daily, recordsPageSize, pagedDetail, detailPageSize, newWords, push, exam, points });
 //   setSync (기본 true)       /sets/<id>·/family/<id>/sets 를 처리한다. false 면 옛 Worker처럼 404 not_found 이고 아이에게 세트 저장소가 없다(요약은 /sync 의 세트 목록).
 //   daily (기본 true)         /daily/<id> 조회·생성(복습 최대 3 + newWords). false 면 언제나 409 plan_disabled.
 //   recordsPageSize (기본 500) /records 한 페이지 최대 개수(페이지 넘김을 시험하려면 작게).
@@ -13,6 +13,9 @@
 //                             false 면 VAPID 키가 없는 Worker 처럼 /push/… 가 503 push_unconfigured.
 //   exam (기본 true)          보호자가 보내는 종합 시험: POST·DELETE /family/<id>/exam(보호자 코드), /settings·/join·상세의 exam, /sync 의 exam 으로 완료 표시.
 //                             아이 항목의 exam 에 직접 넣어도 된다(child.exam). false 면 옛 Worker 처럼 경로가 404 not_found 이고 응답에 exam 이 없다.
+//   points (기본 true)        포인트(docs/POINTS.md): 계획의 pointsEnabled 가 켜진 아이는 /sync 가 Worker 와 같은 규칙으로 적립하고 응답에 points 를 붙인다(날짜는 이 컴퓨터 기준).
+//                             GET /points/<id>(가족 코드), GET·POST /family/<id>/points(보호자 코드), /settings·/join·목록·상세·계획 응답의 points. 장부는 child.pointState.
+//                             false 면 옛 Worker 처럼 경로가 404 not_found 이고 응답에 points 가 없다.
 //   목록(GET /family)의 기록은 Worker와 같이 최근 14일(20개 미만이면 최신 20개)이다.
 // → { requests, children, codes, gone, dailies, pushSubs, paths(path, method?), seedChild(id, name, code), liveSets(child), planOf(child), setMode("ok"|"abort"|"notfound") }
 //   pushSubs: Map("child:<childId>:<deviceId>" | "parent:<deviceId>" → 구독 요청 본문)
@@ -20,7 +23,7 @@
 "use strict";
 const DEFAULT_NEW_WORDS = ["glimpse", "verdict", "linger", "thrive", "plead", "subtle", "wither", "forge", "ample", "dwell", "exert", "notion"];
 
-async function createFakeWorker(page, { server, familyCode, parentCode, setSync = true, daily = true, recordsPageSize = 500, pagedDetail = true, detailPageSize = 500, newWords = DEFAULT_NEW_WORDS, push = true, exam = true } = {}) {
+async function createFakeWorker(page, { server, familyCode, parentCode, setSync = true, daily = true, recordsPageSize = 500, pagedDetail = true, detailPageSize = 500, newWords = DEFAULT_NEW_WORDS, push = true, exam = true, points = true } = {}) {
   const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "GET, POST, DELETE, OPTIONS" };
   const reply = (route, status, body) => route.fulfill({ status, headers: cors, contentType: "application/json", body: JSON.stringify(body) });
   const notFound = (route) => reply(route, 404, { error: "not_found", message: "지원하지 않는 요청입니다." });
@@ -36,7 +39,7 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
     const d = new Date();
     return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
   };
-  const planOf = (c) => ({ enabled: false, level: "중2 상위권", dailyCount: 10, hour: 16, timeLimitSec: 0, setsLocked: false, remindHour: null, ...(c.plan || {}) });
+  const planOf = (c) => ({ enabled: false, level: "중2 상위권", dailyCount: 10, hour: 16, timeLimitSec: 0, setsLocked: false, remindHour: null, pointsEnabled: false, pointRate: 10, pointsSince: null, ...(c.plan || {}) });
   // 아이 기기가 받아 가는 보호자 설정(Worker deviceSettingsOf 와 같은 항목)
   const deviceSettings = (c) => {
     const p = planOf(c);
@@ -75,6 +78,96 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
     } else words = all.slice(0, count);
     const d = new Date();
     return { id: "exam-" + nextExamId++, name: `종합 시험 ${d.getMonth() + 1}/${d.getDate()}`, pick, setCount: groups.length, missedWords: words.filter((w) => w.missed > 0).length, createdAt: now(), words };
+  };
+  // ---- 포인트(Worker awardPoints 와 같은 규칙. 날짜는 이 컴퓨터 기준, 늦은 기록·미래 시각 검사는 없다) ----
+  const SCORE_TABLE = [[100, 10], [90, 8], [80, 6], [70, 4], [60, 2], [0, 1]];
+  const pointState = (c) => (c.pointState ||= { balance: 0, earned: 0, redeemed: 0, entries: [], slots: {}, exams: [], days: [], byDay: {}, paid: [] });
+  const shiftDay = (day, n) => {
+    const d = new Date(day + "T12:00:00");
+    d.setDate(d.getDate() + n);
+    return dayOf(d);
+  };
+  const runOf = (days) => {
+    const sorted = [...days].sort();
+    let n = sorted.length ? 1 : 0;
+    while (n && n < sorted.length && sorted[sorted.length - 1 - n] === shiftDay(sorted[sorted.length - 1], -n)) n++;
+    return { n, last: sorted[sorted.length - 1] || null };
+  };
+  const pointsOf = (c) => {
+    const st = pointState(c);
+    const plan = planOf(c);
+    const today = localDate();
+    const run = runOf(st.days);
+    let week = 0;
+    for (let i = 0; i < 7; i++) week += st.byDay[shiftDay(today, -i)] || 0;
+    return { enabled: plan.pointsEnabled === true, rate: plan.pointRate, balance: st.balance, earned: st.earned, redeemed: st.redeemed, today: st.byDay[today] || 0, week, streakDays: run.last && run.last >= shiftDay(today, -1) ? run.n : 0 };
+  };
+  const pointsField = (c) => (points ? { points: pointsOf(c) } : {});
+  let pointSeq = 0;
+  const addEntry = (c, entry) => {
+    const st = pointState(c);
+    const full = { id: now() + ":" + String(pointSeq++).padStart(5, "0"), at: now(), ...entry };
+    st.entries.push(full);
+    st.balance += full.points;
+    return full;
+  };
+  const awardPoints = (c, records) => {
+    const plan = planOf(c);
+    if (!points || !plan.pointsEnabled) return null;
+    const st = pointState(c);
+    const earned = [];
+    const add = (day, kind, pts, extra = {}) => {
+      earned.push(addEntry(c, { day, kind, points: pts, ...extra }));
+      st.earned += pts;
+      st.byDay[day] = (st.byDay[day] || 0) + pts;
+    };
+    const list = records.filter((r) => !r.partial && (!plan.pointsSince || r.completedAt >= plan.pointsSince)).sort((a, b) => a.completedAt.localeCompare(b.completedAt));
+    for (const r of list) {
+      const day = dayOf(new Date(r.completedAt));
+      const score = r.total ? Math.round((r.correct / r.total) * 100) : 0;
+      const pts = SCORE_TABLE.find(([min]) => score >= min)[1];
+      const info = { setName: r.setName, mode: r.mode, correct: r.correct, total: r.total, score, recordId: r.id, ...(r.awayCount ? { away: r.awayCount } : {}) };
+      const used = (d) => (st.slots[d] ||= []);
+      let scored = false;
+      if (r.review) {
+        if (!used(day).includes("a.review")) {
+          used(day).push("a.review");
+          add(day, "review", 2, info);
+        }
+      } else if (r.daily) {
+        if (!used(r.daily).includes("s.daily")) {
+          used(r.daily).push("s.daily");
+          add(day, "score", pts, { ...info, daily: r.daily });
+          add(day, "daily_done", 3, { daily: r.daily, recordId: r.id });
+          scored = true;
+        }
+      } else if (r.exam) {
+        if (c.exam && c.exam.id === r.exam && !st.exams.includes(r.exam)) {
+          st.exams.push(r.exam);
+          add(day, "score", pts, { ...info, exam: r.exam });
+          add(day, "exam_done", 5, { setName: r.setName, exam: r.exam, recordId: r.id });
+          scored = true;
+        }
+      } else if (r.total >= 10) {
+        const slot = "s.set." + r.mode + "|" + r.setName;
+        if (!used(day).includes(slot) && used(day).filter((x) => x.startsWith("s.set.")).length < 2) {
+          used(day).push(slot);
+          add(day, "score", pts, info);
+          scored = true;
+        }
+      }
+      if (scored && !st.days.includes(day)) {
+        st.days.push(day);
+        const run = runOf(st.days);
+        const start = shiftDay(run.last, -(run.n - 1));
+        for (const [mark, bonus] of [[3, 3], [7, 7], [14, 15], [30, 30]])
+          if (run.n >= mark && !st.paid.includes(start + ":" + mark)) {
+            st.paid.push(start + ":" + mark);
+            add(day, "streak", bonus, { streak: mark });
+          }
+      }
+    }
+    return { ...pointsOf(c), earned };
   };
   const seedChild = (id, name, code) => {
     children.set(id, { id, name, joinCode: code, devices: {}, sets: [], ...(setSync ? { setStore: new Map() } : {}), records: new Map(), questions: [], lastTestAt: null, createdBy: "parent" });
@@ -122,6 +215,7 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
     recordCount: c.records.size,
     ...streakOf(c),
     records: listRecords(c),
+    ...pointsField(c),
   });
   const makeDaily = (c, date) => {
     const plan = planOf(c);
@@ -155,14 +249,14 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
       const c = children.get(codes.get(code));
       if (!c || c.joinCode !== code) return reply(route, 404, { error: "unknown_code", message: "그 아이 코드를 찾을 수 없어요." });
       touchDevice(c, body.device);
-      return reply(route, 200, { ok: true, childId: c.id, name: c.name, ...deviceSettings(c), ...examField(c) });
+      return reply(route, 200, { ok: true, childId: c.id, name: c.name, ...deviceSettings(c), ...examField(c), ...pointsField(c) });
     }
     const sm = /^\/settings\/([A-Za-z0-9-]+)$/.exec(url.pathname);
     if (sm && req.method() === "GET") {
       if (!familyOk) return unauthorized();
       const c = children.get(sm[1]);
       if (!c) return unknownChild();
-      return reply(route, 200, { childId: c.id, name: c.name, ...deviceSettings(c), ...examField(c) });
+      return reply(route, 200, { childId: c.id, name: c.name, ...deviceSettings(c), ...examField(c), ...pointsField(c) });
     }
     const rm = /^\/records\/([A-Za-z0-9-]+)$/.exec(url.pathname);
     if (rm && req.method() === "GET") {
@@ -196,7 +290,8 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
           c.exam = { ...c.exam, completed: { recordId: r.id, correct: r.correct, total: r.total, completedAt: r.completedAt } };
       }
       children.set(c.id, c);
-      return reply(route, 200, { ok: true, stored: body.records.length, trimmed: 0, syncedAt: c.updatedAt });
+      const awarded = awardPoints(c, body.records);
+      return reply(route, 200, { ok: true, stored: body.records.length, trimmed: 0, syncedAt: c.updatedAt, ...(awarded ? { points: awarded } : {}) });
     }
     const setsM = /^\/sets\/([A-Za-z0-9-]+)$/.exec(url.pathname);
     if (setsM && req.method() === "POST") {
@@ -220,6 +315,20 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
       const removed = [...c.setStore.values()].filter((s) => s.deletedAt && known.has(s.id)).map((s) => s.id);
       c.updatedAt = now();
       return reply(route, 200, { ok: true, sets: pull, deleted: removed, summary: setSummary(c), syncedAt: c.updatedAt });
+    }
+    // 포인트 내역(아이 기기는 가족 코드, 보호자는 아래 보호자 경로): 최신순, before(항목 id, 미포함)·limit
+    const pointsPage = (c) => {
+      const before = url.searchParams.get("before") || "";
+      const limit = Number(url.searchParams.get("limit")) || 50;
+      const all = [...pointState(c).entries].sort((a, b) => b.id.localeCompare(a.id)).filter((e) => !before || e.id < before);
+      return { points: pointsOf(c), entries: all.slice(0, limit), more: all.length > limit, serverTime: now() };
+    };
+    const ptm = points && req.method() === "GET" ? /^\/points\/([A-Za-z0-9-]+)$/.exec(url.pathname) : null;
+    if (ptm) {
+      if (!familyOk) return unauthorized();
+      const c = children.get(ptm[1]);
+      if (!c) return unknownChild();
+      return reply(route, 200, pointsPage(c));
     }
     const dm = /^\/daily\/([A-Za-z0-9-]+)$/.exec(url.pathname);
     if (!daily && url.pathname.startsWith("/daily/")) return reply(route, 409, { error: "plan_disabled", message: "보호자가 아직 오늘의 단어를 켜지 않았어요." });
@@ -285,7 +394,8 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
     const csm = setSync ? /^\/family\/([A-Za-z0-9-]+)\/sets(?:\/([A-Za-z0-9_-]+))?$/.exec(url.pathname) : null;
     const pm = pagedDetail && req.method() === "GET" ? /^\/family\/([A-Za-z0-9-]+)\/records$/.exec(url.pathname) : null;
     const em = exam && ["POST", "DELETE"].includes(req.method()) ? /^\/family\/([A-Za-z0-9-]+)\/exam$/.exec(url.pathname) : null;
-    if (!cm && !am && !m && !csm && !pm && !em) return notFound(route);
+    const cpm = points && ["GET", "POST"].includes(req.method()) ? /^\/family\/([A-Za-z0-9-]+)\/points$/.exec(url.pathname) : null;
+    if (!cm && !am && !m && !csm && !pm && !em && !cpm) return notFound(route);
     if (passcode !== parentCode) return reply(route, 401, { error: "unauthorized", message: "보호자 코드가 맞지 않습니다." });
     if (pm) {
       // ‘더 보기’: before 보다 먼저 끝난(미포함) 기록을 최신순으로
@@ -296,6 +406,30 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
       const limit = Math.min(Number(url.searchParams.get("limit")) || 100, detailPageSize);
       const all = newestFirst(c).filter((r) => !before || r.completedAt < new Date(before).toISOString());
       return reply(route, 200, { records: all.slice(0, limit), more: all.length > limit, serverTime: now() });
+    }
+    if (cpm) {
+      // 포인트 내역·교환·조정(Worker pointAction 과 같은 규칙)
+      const c = children.get(cpm[1]);
+      if (!c) return unknownChild();
+      if (req.method() === "GET") return reply(route, 200, pointsPage(c));
+      const st = pointState(c);
+      const note = String(body?.note || "").trim();
+      if (body?.type === "redeem") {
+        if (!Number.isInteger(body.points) || body.points < 1) return reply(route, 400, { error: "bad_request", message: "교환할 포인트는 1 이상의 정수여야 합니다." });
+        if (body.points > st.balance) return reply(route, 400, { error: "not_enough_points", message: `포인트가 모자라요. 지금 ${st.balance}P 있어요.` });
+        const rate = planOf(c).pointRate;
+        const entry = addEntry(c, { day: localDate(), kind: "redeem", points: -body.points, ...(note ? { note } : {}), rate, won: body.points * rate });
+        st.redeemed += body.points;
+        return reply(route, 200, { ok: true, points: pointsOf(c), entry });
+      }
+      if (body?.type === "adjust") {
+        if (!Number.isInteger(body.points) || body.points === 0 || !note) return reply(route, 400, { error: "bad_request", message: "조정에는 0이 아닌 포인트와 사유가 필요합니다." });
+        const delta = Math.max(body.points, -st.balance);
+        if (delta === 0) return reply(route, 400, { error: "not_enough_points", message: "뺄 포인트가 없어요." });
+        const entry = addEntry(c, { day: localDate(), kind: "adjust", points: delta, note });
+        return reply(route, 200, { ok: true, points: pointsOf(c), entry });
+      }
+      return reply(route, 400, { error: "bad_request", message: "type은 redeem(교환) 또는 adjust(조정)여야 합니다." });
     }
     if (em) {
       const c = children.get(em[1]);
@@ -337,8 +471,10 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
       const c = children.get(am[1]);
       if (!c) return unknownChild();
       if (am[2] === "plan") {
+        const wasOn = planOf(c).pointsEnabled;
         c.plan = { ...planOf(c), ...body, updatedAt: now() };
-        return reply(route, 200, { ok: true, child: { ...summaryOf(c), records: undefined } });
+        if (body.pointsEnabled === true && !wasOn) c.plan.pointsSince = now(); // 켠 뒤에 끝낸 시험만 적립
+        return reply(route, 200, { ok: true, child: { ...summaryOf(c), records: undefined, points: undefined }, ...pointsField(c) });
       }
       if (am[2] === "code") {
         codes.delete(c.joinCode);
@@ -367,8 +503,9 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
       window = { records, recordCount: all.length, more: all.length > records.length };
     } else window = { records: all }; // 옛 Worker: 인자를 무시하고 전체
     return reply(route, 200, {
-      child: { ...s, records: undefined, today: undefined },
+      child: { ...s, records: undefined, today: undefined, points: undefined },
       ...window,
+      ...pointsField(c),
       today: { date: localDate(), exists: Boolean(d), words: d?.words || [], note: "", completed: d?.completed || null },
       questions: c.questions || [],
       ...examField(c),
@@ -387,6 +524,8 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
     seedChild,
     liveSets,
     planOf,
+    pointsOf,
+    awardPoints,
     setMode: (next) => {
       mode = next;
     },

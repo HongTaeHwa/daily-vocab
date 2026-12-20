@@ -81,6 +81,14 @@ textarea{width:100%;padding:12px;font-size:14px}
 .resume{background:linear-gradient(135deg,#fff8e1,#fff3c4);border-color:#f2d88a}
 .resume strong{font-size:16px;color:#6b4e00}
 .resume p{margin:4px 0 0;color:#7a5a06;font-size:14px}
+.point-card{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 12px;width:100%;text-align:left;font:inherit;cursor:pointer;background:linear-gradient(135deg,#fff8e1,#fff1cc);border-color:#efd28a;color:#6b4300}
+.point-card .point-main{font-weight:800;font-size:16px}.point-card strong{font-size:22px;margin-left:4px}.point-card .point-sub{font-size:14px}
+.finish-points{margin:12px auto 0;padding:10px 14px;border-radius:14px;background:#fff8e1;border:1px solid #efd28a;color:#6b4300;font-weight:700;text-align:left;max-width:420px}
+.finish-points ul{margin:6px 0 0;padding-left:18px;font-weight:500}.finish-points:empty{display:none}
+.point-total{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.point-total strong{font-size:34px;color:#6b4300}.point-total span{color:var(--muted);font-size:15px}
+.point-rules summary{cursor:pointer;font-weight:800;color:var(--navy)}.point-rules table{border-collapse:collapse;margin:10px 0}.point-rules th,.point-rules td{border:1px solid var(--border);padding:5px 14px;font-size:14px;text-align:center}.point-rules ul{margin:0;padding-left:18px;font-size:14px;color:var(--ink)}.point-rules li{margin:4px 0}
+.point-row{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--border);padding:10px 0}.point-row:first-child{border-top:0}.point-row .what{min-width:0;overflow-wrap:anywhere}.point-row .what small{display:block;color:var(--muted);font-size:13px}
+.point-row .amount{font-weight:900;white-space:nowrap;color:var(--green)}.point-row .amount.minus{color:var(--red)}
 .daily{background:linear-gradient(135deg,#e8f3ff,#eefaf1);border-color:#b9d8ef}
 .daily strong{font-size:17px;color:#123c6b}
 .daily p{margin:4px 0 0;color:#2a5a7f;font-size:14px}
@@ -223,6 +231,10 @@ body.in-quiz main{padding-bottom:30px}
     <p id="resumeText"></p>
     <div class="actionbar"><button type="button" class="btn primary" id="resumeQuiz">▶ 이어서 하기</button><button type="button" class="btn outline" id="discardSession">지우기</button></div>
   </div>
+  <button type="button" id="pointCard" class="card point-card hidden" aria-label="내 포인트 보기">
+    <span class="point-main">🪙 내 포인트 <strong id="pointBalance">0P</strong></span>
+    <span class="point-sub" id="pointToday"></span>
+  </button>
   <div id="dailyCard" class="card daily hidden">
     <strong id="dailyTitle">📬 오늘의 단어</strong>
     <p id="dailyText"></p>
@@ -321,8 +333,44 @@ body.in-quiz main{padding-bottom:30px}
     <div class="bigscore" id="finalScore">0 / 40</div>
     <p id="finalDesc">수고했어요!</p>
     <p id="finalStats" class="muted"></p>
+    <div id="finishPoints" class="finish-points hidden" role="status"></div>
     <div id="missedBox" class="missed hidden"><h3>틀린 단어</h3><ul id="missedList"></ul></div>
     <div class="actionbar center"><button type="button" class="btn primary" id="retryMissed">틀린 단어 다시 풀기</button><button type="button" class="btn" id="againSame">같은 범위 다시</button><button type="button" class="btn outline" id="newTest">홈으로</button></div>
+  </div>
+</section>
+
+<!-- 내 포인트(홈 카드에서 들어온다. 숫자는 모두 가족 서버가 준 값) -->
+<section class="view" id="points" tabindex="-1" aria-label="내 포인트">
+  <div class="card">
+    <div class="actionbar" style="margin-top:0"><button type="button" class="btn outline" id="closePoints">← 홈으로</button></div>
+    <h2 class="section-title" style="margin-top:12px">🪙 내 포인트</h2>
+    <div class="point-total"><strong id="pointsBalance">0P</strong><span id="pointsWon"></span></div>
+    <p class="muted" id="pointsHint">바꾸고 싶으면 보호자에게 말해요.</p>
+    <details class="point-rules" id="pointsRules">
+      <summary>어떻게 모아요?</summary>
+      <table>
+        <tr><th>처음 푼 점수</th><th>포인트</th></tr>
+        <tr><td>100점</td><td>10P</td></tr>
+        <tr><td>90점대</td><td>8P</td></tr>
+        <tr><td>80점대</td><td>6P</td></tr>
+        <tr><td>70점대</td><td>4P</td></tr>
+        <tr><td>60점대</td><td>2P</td></tr>
+        <tr><td>60점보다 낮아도</td><td>1P</td></tr>
+      </table>
+      <ul>
+        <li>오늘의 단어는 하루 한 번, 보호자가 보낸 종합 시험은 한 번 받아요.</li>
+        <li>세트 시험은 10문제 이상, 그날 그 세트를 처음 본 점수로 하루 2개까지 받아요.</li>
+        <li>다시 풀어 점수가 올라도 포인트는 처음 점수 그대로예요.</li>
+        <li>오늘의 단어 끝까지 풀기 +3P · 틀린 단어 다시 풀기 +2P(하루 한 번) · 보호자 종합 시험 끝내기 +5P</li>
+        <li>매일 이어서 공부하면 3일 +3P · 7일 +7P · 14일 +15P · 30일 +30P</li>
+      </ul>
+    </details>
+  </div>
+  <div class="card">
+    <h3 class="section-title">내역</h3>
+    <div id="pointsStatus" class="feedback info" role="status"></div>
+    <div id="pointsList"></div>
+    <div class="actionbar"><button type="button" class="btn outline hidden" id="pointsMore">더 보기</button></div>
   </div>
 </section>
 
@@ -456,7 +504,7 @@ body.in-quiz main{padding-bottom:30px}
   </div>
   <div class="card">
     <h2 class="section-title">ℹ️ 앱 정보</h2>
-    <div id="appStatus" role="status" class="muted">버전 20261018-34 · 화면을 준비하는 중…</div>
+    <div id="appStatus" role="status" class="muted">버전 20261018-35 · 화면을 준비하는 중…</div>
     <div class="actionbar"><button type="button" class="btn outline" id="refreshApp">새 버전 불러오기</button><button type="button" class="btn outline" id="checkApp">앱 점검</button></div>
     <p class="muted">정답 비교는 책의 대표 뜻과 허용 답안을 사용합니다. 한글 참고 발음은 참고용이며 실제 발음은 ‘발음 듣기’를 이용하세요.</p>
   </div>
@@ -472,7 +520,7 @@ body.in-quiz main{padding-bottom:30px}
 <div id="globalNotice" class="global-notice hidden" role="alert"></div>
 <script>
 (function () {
-  var release = '20261018-34';
+  var release = '20261018-35';
   var ready = false;
   var lastError = '';
   var banner = document.getElementById('appStatus');
@@ -509,10 +557,10 @@ body.in-quiz main{padding-bottom:30px}
   setTimeout(function () { if (!ready && !lastError) report('화면 초기화가 완료되지 않았습니다. 설정 → 새 버전 불러오기를 눌러 주세요.', true); }, 10000);
 })();
 </script>
-<script src="./shared.js?v=20261018-34" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./quiz.js?v=20261018-34" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./family.js?v=20261018-34" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./editor.js?v=20261018-34" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./sets.js?v=20261018-34" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./shared.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./quiz.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./family.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./editor.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./sets.js?v=20261018-35" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
 </body>
 </html>
