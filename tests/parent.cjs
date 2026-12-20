@@ -55,7 +55,7 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   const rec = (id, completedAt, extra) => ({ id, setName: "하늘 DAY04", mode: "en_ko", range: "121~130번", startedAt: completedAt, completedAt, total: 10, correct: 8, partial: false, activeMs: 65000, missed: [], ...extra });
   // 하늘: 기기 2대 연결, 오늘 2회(화면 이탈 1·시간 초과 1)·어제 1회·8일 전 1회·40일 전 1회(옛 세트), 질문 1개, 세트 1개, 오늘의 단어 켜짐(7/10 완료)
   const haneul = fake.seedChild(HANEUL, "하늘", HANEUL_CODE);
-  haneul.devices = { "dev-a": { label: "iPhone", joinedAt: noonDaysAgo(3), lastSeenAt: minutesAgo(1) }, "dev-b": { label: "Android 태블릿(앱)", joinedAt: noonDaysAgo(3), lastSeenAt: noonDaysAgo(1) } };
+  haneul.devices = { "dev-a": { label: "iPhone", joinedAt: noonDaysAgo(3), lastSeenAt: minutesAgo(1), app: "20991231-1" }, "dev-b": { label: "Android 태블릿(앱)", joinedAt: noonDaysAgo(3), lastSeenAt: noonDaysAgo(1), app: "20261018-20" } };
   for (const r of [
     rec("r1", minutesAgo(1), { correct: 6, awayCount: 1, awayMs: 3000, timeouts: 1, missed: [{ en: "authority", ko: "권위", unknown: true }, { en: "devote", ko: "바치다" }, { en: "indicate", ko: "나타내다" }, { en: "function", ko: "기능" }] }),
     rec("r2", minutesAgo(2), { mode: "read_meaning", correct: 9, missed: [{ en: "strike", ko: "치다" }] }),
@@ -300,6 +300,9 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   await waitFor(() => page.isVisible("#panelSettings"), "settings tab");
   assert((await text("#childCodeText")) === "483 921" && (await text("#childLinkText")) === url + "?child=" + HANEUL_CODE, "code and child link: " + (await text("#childLinkText")));
   assert((await textHas("#deviceList", "연결된 기기: iPhone")) && (await textHas("#deviceList", "Android 태블릿(앱)")), "device list");
+  // 기기마다 앱 버전: 이 보호자 앱보다 옛것이면 ‘옛 버전’
+  assert((await textHas("#deviceList", " · 버전 20991231-1)")) && (await textHas("#deviceList", " · 옛 버전 20261018-20)")), "device app versions: " + (await text("#deviceList")));
+  assert(await page.evaluate(() => Shared.releaseOlder("20261018-9", "20261018-10") && !Shared.releaseOlder("20261018-10", "20261018-10") && Shared.releaseOlder("20261018-99", "20261220-1") && !Shared.releaseOlder("x", "20261220-1")), "release order");
   await page.selectOption("#planTimeLimit", "20");
   await waitFor(() => textHas("#limitStatus", "저장했어요"), "time limit saved at once");
   const limitReq = paths("/family/" + HANEUL + "/plan", "POST").slice(-1)[0];

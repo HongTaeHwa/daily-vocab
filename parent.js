@@ -1559,6 +1559,9 @@
   const remindLabel = (hr) => (Number.isInteger(hr) ? hourLabel(hr) : "없음");
   $("planRemindHour").append(...REMIND_HOUR_CHOICES.map((hr) => h("option", { value: Number.isInteger(hr) ? String(hr) : "" }, remindLabel(hr))));
   let remindBusy = false;
+  // 기기의 앱 버전(아이 기기가 세트·기록을 맞출 때 알려 준다): 이 보호자 앱보다 옛것이면 ‘옛 버전’. 옛 앱·옛 Worker 는 값이 없다.
+  const deviceAppText = (d) =>
+    typeof d.app === "string" && /^\d{8}-\d{1,4}$/.test(d.app) ? ` · ${Shared.releaseOlder(d.app, window.vocabRelease) ? "옛 버전" : "버전"} ${d.app}` : "";
   panels.settings = (c) => {
     const code = JOIN_CODE.test(c.joinCode || "") ? c.joinCode : "";
     $("childCodeText").textContent = code ? formatCode(code) : "(없음 · ‘코드 새로 만들기’를 누르세요)";
@@ -1567,7 +1570,7 @@
     $("copyCode").disabled = !code;
     const devices = devicesOf(c).sort((a, b) => String(b.lastSeenAt).localeCompare(String(a.lastSeenAt)));
     $("deviceList").textContent = devices.length
-      ? "연결된 기기: " + devices.map((d) => `${d.label || "기기"} (${relativeTime(d.lastSeenAt)})`).join(" · ")
+      ? "연결된 기기: " + devices.map((d) => `${d.label || "기기"} (${relativeTime(d.lastSeenAt)}${deviceAppText(d)})`).join(" · ")
       : "아직 연결된 기기가 없어요. 아이 기기에서 코드를 넣거나 링크를 열어 주세요.";
     const nameKey = c.id + ":" + c.name;
     if ($("renameChild").dataset.key !== nameKey) {
@@ -2058,5 +2061,7 @@
   }
   refreshParentPush();
   window.ParentApp = Object.freeze({ store, router, computeStats, suggestLevel, streakFor, anchorLine, api });
+  // 새 버전 자동 받기: 세트 편집·입력 중이 아닐 때만 다시 불러온다(주소의 해시가 그대로라 보던 화면으로 돌아온다)
+  Shared.autoUpdate({ canReload: () => !SetEditor.isOpen() && !Shared.typingNow() });
   if (window.markVocabAppReady) window.markVocabAppReady();
 })();

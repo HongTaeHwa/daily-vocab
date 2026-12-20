@@ -810,4 +810,9 @@ $("tutorCancel").onclick = () => tutorAbort?.();
 
 if (typeof initFamily === "function") initFamily(); // family.js: 가족 기록함(아이 코드 연결·기록 보내기·세트 동기화·오늘의 단어)
 
+// 새 버전 자동 받기: 홈·기록·설정 화면에 있고 시험·세트 편집·입력 중이 아닐 때만 다시 불러온다(찾기 화면은 설명을 기다리는 중일 수 있다)
+Shared.autoUpdate({
+  canReload: () =>
+    !sessionRunning && !window.SetEditor?.isOpen() && !Shared.typingNow() && ["home", "history", "settings"].some((id) => $(id).classList.contains("active")),
+});
 if (window.markVocabAppReady) window.markVocabAppReady();

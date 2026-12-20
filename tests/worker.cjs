@@ -1072,6 +1072,15 @@ const { pathToFileURL } = require("url");
   data = await familyCase("/family/" + made.id, { method: "GET", ...PARENT }, 200);
   assert.deepEqual(Object.keys(data.child.devices).sort(), [phone.id, tablet.id].sort(), "both devices registered, invalid one ignored");
   assert.equal(data.child.devices[tablet.id].label, "Android 태블릿", "device label cleaned");
+  // 기기의 앱 버전(선택): 형식이 맞으면 저장, 틀리면 버림, 보내지 않으면 알던 값을 둔다
+  assert.equal(data.child.devices[phone.id].app, undefined, "no app version until the device sends one");
+  await familyCase("/join", { body: { code: made.joinCode, device: { ...phone, app: "20261018-36" } } }, 200);
+  await familyCase("/join", { body: { code: made.joinCode, device: { ...tablet, app: "<b>v1</b>" } } }, 200);
+  data = await familyCase("/family/" + made.id, { method: "GET", ...PARENT }, 200);
+  assert.deepEqual([data.child.devices[phone.id].app, data.child.devices[tablet.id].app], ["20261018-36", undefined], "app version stored, malformed one dropped");
+  await familyCase("/join", { body: { code: made.joinCode, device: phone } }, 200);
+  const withApp = await familyCase("/family", { method: "GET", ...PARENT }, 200);
+  assert.equal(withApp.children.find((x) => x.id === made.id).devices[phone.id].app, "20261018-36", "app version kept when not sent, listed for the parent");
   assert.equal(data.child.joinCode, made.joinCode);
   // 같은 아이의 두 기기에서 온 기록은 한곳에 모이고, 기기가 보낸 이름은 서버 이름을 덮어쓰지 않는다
   await familyCase("/sync", { body: { child: { id: made.id, name: "다른이름" }, device: phone, records: [rec("p1", hoursAgo(3), { awayCount: 2, awayMs: 5000 })] } }, 200);

@@ -358,8 +358,60 @@
     update();
   }
 
+  // ---- 새 버전 자동 받기(2026-12-20) ----
+  // 앱을 켜 둔 채 쓰면 화면을 다시 불러오지 않아 옛 버전에 머문다. 화면으로 돌아올 때(10분 간격) 이 페이지를 서버에서 다시 받아
+  // 릴리스가 더 새것이면, 하던 일이 없을 때(canReload) 한 번 다시 불러온다. 다시 불러와도 옛 화면이면(캐시) 같은 릴리스로는 되풀이하지 않는다.
+  const RELEASE_PATTERN = /^\d{8}-\d{1,4}$/;
+  const UPDATE_CHECK_MS = 10 * 60 * 1000;
+  const UPDATE_TRIED_KEY = "daily_vocab_update_tried"; // sessionStorage: 이 창에서 다시 불러와 본 릴리스
+  function releaseOlder(a, b) {
+    if (!RELEASE_PATTERN.test(a || "") || !RELEASE_PATTERN.test(b || "")) return false;
+    const [ad, an] = a.split("-").map(Number), [bd, bn] = b.split("-").map(Number);
+    return ad < bd || (ad === bd && an < bn);
+  }
+  function autoUpdate({ canReload }) {
+    const release = window.vocabRelease;
+    if (!RELEASE_PATTERN.test(release || "")) return;
+    let checkedAt = 0, latest = "", busy = false;
+    const apply = () => {
+      if (!releaseOlder(release, latest) || document.hidden || !canReload()) return;
+      try {
+        if (sessionStorage.getItem(UPDATE_TRIED_KEY) === latest) return;
+        sessionStorage.setItem(UPDATE_TRIED_KEY, latest);
+      } catch {
+        return; // 기억할 수 없으면 되풀이를 막을 수 없으니 하지 않는다
+      }
+      const url = new URL(location.href);
+      url.searchParams.set("update", String(Date.now()));
+      location.replace(url.href);
+    };
+    const check = async () => {
+      if (document.hidden || busy || navigator.onLine === false) return;
+      if (latest) apply(); // 전에 알아 둔 새 버전: 그때는 하던 일이 있어 미뤘다
+      if (Date.now() - checkedAt < UPDATE_CHECK_MS) return;
+      busy = true;
+      checkedAt = Date.now();
+      try {
+        const res = await fetch(location.pathname, { cache: "no-store" });
+        const found = res.ok ? /var release = '(\d{8}-\d{1,4})'/.exec(await res.text()) : null;
+        if (found) latest = found[1];
+      } catch {
+        // 연결 실패: 다음 확인 때 다시
+      } finally {
+        busy = false;
+      }
+      apply();
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("online", check);
+  }
+  const typingNow = () => {
+    const el = document.activeElement;
+    return Boolean(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)));
+  };
+
   window.Shared = Object.freeze({
-    $, h, setFeedback, watchViewport,
+    $, h, setFeedback, watchViewport, autoUpdate, releaseOlder, typingNow,
     tidy, formatCode, hourLabel, relativeTime, durationText, dayKey, pctOf, WEEKDAYS, modeLabels,
     AI_SERVER_DEFAULT, normalizeServer, WORD_PATTERN, PLAN_LEVELS, TIME_LIMIT_CHOICES, REMIND_HOUR_CHOICES, planDefaults,
     deviceLabel,
