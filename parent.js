@@ -1420,8 +1420,20 @@
     else head = `오늘의 단어 ${words.length ? words.length + "개" : ""}` + (today.completed ? ` · ✅ ${today.completed.correct} / ${today.completed.total} 맞았어요` : " · 아직 안 풀었어요");
     box.append(h("p", { class: "muted" }, head));
     if (today?.exists && !words.length && detailLoading.has(c.id)) box.append(h("p", { class: "muted" }, "단어를 불러오는 중…"));
+    // 아이가 🔍 찾기 탭에서 찾아본 단어가 얼마나 반영됐는지(찾아본 단어 그대로 + 그와 비슷해서 나온 새 단어)
+    const looked = words.filter((w) => w.kind === "lookup").length, related = words.filter((w) => w.kind !== "review" && w.kind !== "lookup" && tidy(w.from)).length;
+    if (looked || related) box.append(h("p", { class: "muted", id: "dailyMix" }, `🔍 아이가 찾아본 단어 ${looked}개 · 찾아본 단어와 비슷한 새 단어 ${related}개`));
     for (const w of words)
-      box.append(h("div", { class: "daily-word" }, h("span", { class: "tag" + (w.kind === "review" ? " review" : "") }, w.kind === "review" ? "복습" : "새"), h("span", null, `${w.en} — ${w.ko}`)));
+      box.append(
+        h(
+          "div",
+          { class: "daily-word" },
+          // 복습(틀렸거나 다시 확인할 단어) · 찾음(아이가 찾아본 단어 그대로) · 새(from 이 있으면 그 찾아본 단어와 비슷해서 나온 단어)
+          h("span", { class: "tag" + (w.kind === "review" ? " review" : w.kind === "lookup" ? " lookup" : "") }, w.kind === "review" ? "복습" : w.kind === "lookup" ? "찾음" : "새"),
+          h("span", null, `${w.en} — ${w.ko}`),
+          w.kind !== "review" && w.kind !== "lookup" && tidy(w.from) ? h("span", { class: "from" }, `🔍 ${tidy(w.from)}`) : null,
+        ),
+      );
     $("dailySetBox").classList.toggle("hidden", !(today?.exists && words.length));
     $("saveDailyAsSet").disabled = setSending;
   };

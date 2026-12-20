@@ -71,14 +71,15 @@ const { createFakeWorker } = require("./lib/fake-family-worker.cjs");
 
   // 보호자가 계획을 켠다(가짜 서버) → 앱을 다시 열면 GET(no_daily) → POST 생성 → 카드
   children.get(childId).plan = { enabled: true, level: "중2 상위권", dailyCount: 10, hour: 16 };
+  children.get(childId).lookups = [{ en: "devote", ko: "바치다" }, { en: "fragile", ko: "깨지기 쉬운" }]; // 아이가 찾아본 단어 → 오늘의 단어에 그대로
   await page.reload();
   await waitFor(() => page.isVisible("#dailyCard"), "daily card appears");
   assert(paths("/daily/" + childId, "POST").length === 1, "generated once");
   assert(paths("/daily/" + childId, "POST")[0].body.date === today, "generation asks for today");
   const cardText = await page.textContent("#dailyCard");
-  assert(cardText.includes("📬 오늘의 단어") && cardText.includes("새 단어 7개") && cardText.includes("복습 3개") && cardText.includes("중2 상위권"), "card text: " + cardText);
+  assert(cardText.includes("📬 오늘의 단어") && cardText.includes("새 단어 5개") && cardText.includes("🔍 찾아본 단어 2개") && cardText.includes("복습 3개") && cardText.includes("중2 상위권"), "card text: " + cardText);
   const stored = JSON.parse(await page.evaluate(() => localStorage.getItem("daily_vocab_daily_v1")));
-  assert(stored.date === today && stored.words.length === 10 && stored.words[0].kind === "review" && stored.words[0].en === "authority", "daily stored locally: " + JSON.stringify(stored).slice(0, 120));
+  assert(stored.date === today && stored.words.length === 10 && stored.words[0].kind === "review" && stored.words[0].en === "authority" && stored.words[3].kind === "lookup" && stored.words[3].en === "devote", "daily stored locally: " + JSON.stringify(stored).slice(0, 120));
 
   // 풀기 → 기존 시험 엔진 → 기록에 daily 날짜 → 전송 → ✅ 카드
   await page.click("#startDaily");
