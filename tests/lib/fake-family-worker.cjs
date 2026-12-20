@@ -128,8 +128,10 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
     const latest = [...c.records.values()].sort((a, b) => b.completedAt.localeCompare(a.completedAt));
     const review = [];
     for (const r of latest) for (const m of r.missed || []) if (review.length < 3 && !review.some((x) => x.en === m.en)) review.push({ en: m.en, ko: m.ko, kind: "review" });
-    const fresh = newWords.filter((w) => !review.some((r) => r.en === w)).slice(0, plan.dailyCount - review.length).map((w) => ({ en: w, ko: w + "의 뜻", kind: "new" }));
-    const words = [...review, ...fresh].map((w, i) => ({ id: i + 1, en: w.en, ko: w.ko, ipa: "ˈ" + w.en, aliases: [w.ko, w.en + "뜻"], kind: w.kind }));
+    // 찾아본 단어(테스트가 child.lookups = [{en, ko}] 로 심는다): 최대 3개를 그대로 내고, 첫 새 단어에 from(비슷해서 나온 단어 표시)
+    const looked = (c.lookups || []).slice(0, 3).map((w) => ({ en: w.en, ko: w.ko, kind: "lookup" }));
+    const fresh = newWords.filter((w) => !review.some((r) => r.en === w)).slice(0, plan.dailyCount - review.length - looked.length).map((w, i) => ({ en: w, ko: w + "의 뜻", kind: "new", ...(looked.length && i === 0 ? { from: looked[0].en } : {}) }));
+    const words = [...review, ...looked, ...fresh].map((w, i) => ({ id: i + 1, en: w.en, ko: w.ko, ipa: "ˈ" + w.en, aliases: [w.ko, w.en + "뜻"], kind: w.kind, ...(w.from ? { from: w.from } : {}) }));
     const made = { childId: c.id, date, level: plan.level, model: "claude-sonnet-5-5", createdAt: now(), words, note: "" };
     dailies.set(c.id + ":" + date, made);
     return made;

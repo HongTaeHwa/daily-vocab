@@ -700,7 +700,8 @@ const { pathToFileURL } = require("url");
   const today = kstDate(0), tomorrow = kstDate(1), day3 = kstDate(2), day4 = kstDate(3);
   const anthropicCalls = [];
   const candidateQueue = [];
-  const define = (en) => ({ english: en, ipa: "ˈ" + en, korean: en + "의 뜻", aliases: [en + "뜻", en + "뜻2"] });
+  const relatedOf = {}; // 가짜 AI 가 붙이는 related(새 단어 → 찾아본 단어)
+  const define = (en) => ({ english: en, ipa: "ˈ" + en, korean: en + "의 뜻", aliases: [en + "뜻", en + "뜻2"], related: relatedOf[en] || "" });
   const dailyMock = async (url, init) => {
     const body = JSON.parse(init.body);
     anthropicCalls.push(body);
@@ -822,17 +823,19 @@ const { pathToFileURL } = require("url");
   assert.equal(data.today.words.length, 5);
   assert.equal(data.today.completed.correct, 4);
   assert.equal(data.records.find((r) => r.id === "k2").daily, today, "daily date kept on the record");
-  // 다음 날: 복습은 최신 틀린 단어부터 3개, 이미 낸 단어(verdict, thrive)는 걸러지고 모자라면 한 번 더 요청한다
+  // 다음 날: 어제 틀린 plead 만 복습으로 다시 나온다. 어제 오늘의 단어에서 맞힌 linger·glimpse 는 3일 뒤에야 다시 나온다(맞힌 단어는 덜 나오게).
+  // 이미 낸 단어(verdict, thrive)는 걸러지고 모자라면 한 번 더 요청한다
   candidateQueue.push(["verdict", "thrive", "plead", "wither"], ["forge", "ample", "dwell", "exert"]);
   anthropicCalls.length = 0;
   data = await familyCase("/daily/" + kid.id, { body: { date: tomorrow } }, 200);
   assert.equal(anthropicCalls.length, 2, "second call when the first batch was mostly used words");
-  assert(anthropicCalls[0].messages[0].content.includes("새 단어 4개"), "first call asks 2× the need");
-  assert(anthropicCalls[1].messages[0].content.includes("새 단어 2개"), "retry asks 2× the remaining need");
+  assert(anthropicCalls[0].messages[0].content.includes("새 단어 8개"), "first call asks 2× the need");
+  assert(anthropicCalls[0].messages[0].content.includes("복습 단어(그대로 정의): plead\n"), "only the word missed yesterday is reviewed");
+  assert(anthropicCalls[1].messages[0].content.includes("새 단어 6개"), "retry asks 2× the remaining need");
   assert(anthropicCalls[1].messages[0].content.includes("wither"), "already picked words are excluded in the retry");
   assert(anthropicCalls[0].messages[0].content.includes("최근에 이미 낸 단어(제외): "), "served words sent as avoid list");
-  assert.deepEqual(data.words.map((w) => w.en), ["plead", "linger", "glimpse", "wither", "forge"], "review newest-first then new words");
-  assert.deepEqual(data.words.map((w) => w.kind), ["review", "review", "review", "new", "new"]);
+  assert.deepEqual(data.words.map((w) => w.en), ["plead", "wither", "forge", "ample", "dwell"], "missed word first, words answered correctly yesterday wait");
+  assert.deepEqual(data.words.map((w) => w.kind), ["review", "new", "new", "new", "new"]);
   // 거부 → 422 (저장되지 않음)
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ model: "m", stop_reason: "refusal", usage: {}, content: [] }), { status: 200, headers: { "content-type": "application/json" } });
@@ -840,7 +843,7 @@ const { pathToFileURL } = require("url");
   await familyCase("/daily/" + kid.id + "?date=" + day3, { method: "GET" }, 404, "no_daily");
   // 모자란 새 단어를 다시 요청(2회차)하다 실패(시간 초과·거부)해도 1회차에서 얻은 새 단어가 있으면 그것으로 저장한다
   // (아이 기기는 504 대신 오늘의 단어를 받고, 크론은 다음 시간에 AI를 또 부르지 않는다). 1회차부터 실패하면 저장하지 않는다.
-  // 먼 날짜라 복습 단어(최근 14일 틀린 단어)는 없다 → 하루 5개가 모두 새 단어.
+  // 복습 대상: 아직 맞히지 못한 plead, 한 번 맞힌 지 3일이 넘은 linger·glimpse. 하루 5개의 4분의 1(2개)만 복습으로 내고 나머지는 채울 때 쓴다.
   const partialDay = kstDate(40), partialDay2 = kstDate(41), failDay = kstDate(42);
   const failSecond = (failure) => {
     let calls = 0;
@@ -854,29 +857,30 @@ const { pathToFileURL } = require("url");
     throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
   };
   anthropicCalls.length = 0;
-  candidateQueue.push(["zephyr", "verdict", "lantern"]); // verdict 는 이미 낸 단어 → 쓸 수 있는 새 단어 2개, 하루 5개에 모자라 2회차
+  candidateQueue.push(["zephyr", "verdict", "lantern"]); // verdict 는 이미 낸 단어 → 쓸 수 있는 새 단어 2개, 새 단어 3개에 모자라 2회차
   globalThis.fetch = failSecond(timeoutError);
   data = await familyCase("/daily/" + kid.id, { body: { date: partialDay } }, 200);
   assert.equal(anthropicCalls.length, 2, "the second call was made and timed out");
-  assert(anthropicCalls[1].messages[0].content.includes("새 단어 6개") && anthropicCalls[1].messages[0].content.includes("zephyr"), "retry asked for the rest");
+  assert(anthropicCalls[1].messages[0].content.includes("새 단어 2개") && anthropicCalls[1].messages[0].content.includes("zephyr"), "retry asked for the rest");
   // 다시 요청할 때는 모자라면 채울 틀린 단어(최근 60일)의 뜻도 함께 묻는다. 실패했으니 뜻은 기록의 것을 쓴다.
   assert(anthropicCalls[1].messages[0].content.includes("복습 단어(그대로 정의): plead, linger, glimpse"), "retry also asks to define the spare missed words");
-  assert(!anthropicCalls[0].messages[0].content.includes("복습 단어"), "no review words 40 days later on the first call");
+  assert(anthropicCalls[0].messages[0].content.includes("복습 단어(그대로 정의): plead, linger\n"), "words still due are reviewed 40 days later: the missed one first");
   assert.deepEqual(
     data.words.map((w) => [w.id, w.en, w.kind]),
     [[1, "plead", "review"], [2, "linger", "review"], [3, "glimpse", "review"], [4, "zephyr", "new"], [5, "lantern", "new"]],
     "first call's new words kept, the rest filled with missed words",
   );
-  assert.deepEqual([data.words[1].ko, data.words[1].ipa, data.words[1].aliases], ["남다", "", []], "filled word uses the meaning from the record when the retry failed");
+  assert.deepEqual([data.words[2].ko, data.words[2].ipa, data.words[2].aliases], ["흘끗 봄", "", []], "filled word uses the meaning from the record when the retry failed");
   data = await familyCase("/daily/" + kid.id + "?date=" + partialDay, { method: "GET" }, 200);
   assert.deepEqual([data.words.length, data.date], [5, partialDay], "daily stored in full for the day");
   candidateQueue.push(["quiver"]);
   globalThis.fetch = failSecond(() => new Response(JSON.stringify({ model: "m", stop_reason: "refusal", usage: {}, content: [] }), { status: 200, headers: { "content-type": "application/json" } }));
   data = await familyCase("/daily/" + kid.id, { body: { date: partialDay2 } }, 200);
-  // 틀린 단어 3개로도 모자라면 가장 오래전에 낸 단어(verdict, 첫날)를 그날의 뜻과 함께 다시 낸다
-  assert.deepEqual(data.words.map((w) => w.en), ["plead", "linger", "glimpse", "verdict", "quiver"], "a refused retry keeps the first call's word and fills the rest");
-  assert.deepEqual([data.words[3].kind, data.words[3].ko, data.words[3].aliases], ["review", "verdict의 뜻", ["verdict뜻", "verdict뜻2"]], "old word comes back with its stored definition");
-  assert.equal((await familyObject.storage.get("served:" + kid.id)).words.verdict, partialDay2, "a reused old word is stamped with the new day");
+  // 틀린 단어 3개로도 모자라면 오래전에 낸 단어를 그날의 뜻과 함께 다시 낸다. 가장 오래된 verdict·thrive(첫날)는 그날 맞힌 단어라 뒤로 밀리고,
+  // 풀지 않은 단어 중 가장 오래된 wither(둘째 날)가 나온다(맞힌 단어는 덜 나오게).
+  assert.deepEqual(data.words.map((w) => w.en), ["plead", "linger", "glimpse", "wither", "quiver"], "a refused retry keeps the first call's word and fills the rest");
+  assert.deepEqual([data.words[3].kind, data.words[3].ko, data.words[3].aliases], ["review", "wither의 뜻", ["wither뜻", "wither뜻2"]], "old word comes back with its stored definition");
+  assert.equal((await familyObject.storage.get("served:" + kid.id)).words.wither, partialDay2, "a reused old word is stamped with the new day");
   globalThis.fetch = async () => timeoutError();
   await familyCase("/daily/" + kid.id, { body: { date: failDay } }, 504, "upstream_timeout");
   await familyCase("/daily/" + kid.id + "?date=" + failDay, { method: "GET" }, 404, "no_daily");
@@ -948,6 +952,42 @@ const { pathToFileURL } = require("url");
   assert.deepEqual((await familyCase("/family/" + poolKid.id, { method: "GET", ...PARENT }, 200)).levelAnchor, { source: "sets", sets: ["중등 DAY08", "중등 DAY07", "중등 DAY06"], count: 60 }, "detail carries the level anchor in use");
   assert.equal(data.words.length, 20);
   await familyCase("/family/" + poolKid.id, { method: "DELETE", ...PARENT }, 200);
+  // 찾아본 단어와 복습 간격(2026-12-20): 하루 20개 = 복습 최대 5 + 찾아본 단어 최대 5 + 새 단어(절반쯤은 찾아본 단어와 비슷한 단어).
+  const lookKid = { id: "66666666-7777-4888-8999-aaaaaaaaaaaa", name: "찾기" };
+  const lookedUp = ["devote", "fragile", "harvest", "obscure", "yield", "brisk", "mend"]; // 찾은 순서(mend 가 가장 최근)
+  await familyCase("/sync", { body: { child: lookKid, records: [rec("l1", hoursAgo(1), { missed: [{ en: "stale", ko: "상한" }] })] } }, 200);
+  await familyCase("/family/" + lookKid.id + "/plan", { ...PARENT, body: { enabled: true, dailyCount: 20 } }, 200);
+  await familyObject.storage.put("set:" + lookKid.id + ":lookup", {
+    id: "lookup", name: "찾아본 단어", updatedAt: hoursAgo(1),
+    words: [...lookedUp.map((en, i) => ({ id: i + 1, en, ko: en + " 찾은뜻", ipa: "ˌ" + en, hangul: "", aliases: [en + "찾"] })), { id: 8, en: "no meaning", ko: "" }],
+  });
+  Object.assign(relatedOf, { devotion: "Devote", delicate: "fragile", reap: "nothing" });
+  const autoWords = (stem, n) => Array.from({ length: n }, (_, i) => stem + "abcdefghijklmnopqrstuvwxyz"[i]);
+  candidateQueue.push(["devote", "devotion", "delicate", "reap", ...autoWords("fresh", 20)]);
+  anthropicCalls.length = 0;
+  data = await familyCase("/daily/" + lookKid.id, { body: {} }, 200);
+  let lookContent = anthropicCalls[0].messages[0].content;
+  assert(anthropicCalls[0].system.includes("looked up") && anthropicCalls[0].output_config.format.schema.properties.words.items.required.includes("related"), "lookup rule and related field in the daily prompt/schema");
+  assert(lookContent.includes("학생이 최근에 찾아본 단어(제외, 비슷한 단어의 기준): mend, brisk, yield, obscure, harvest, fragile, devote\n"), "looked-up words sent newest first: " + lookContent);
+  assert(lookContent.includes("새 단어 28개를 제안하세요. 그중 14개쯤은 찾아본 단어와 관련된 단어로 하세요."), "asks 2× the new words, half related");
+  assert.deepEqual(data.words.map((w) => w.kind), ["review", ...Array(5).fill("lookup"), ...Array(14).fill("new")], "20 words = 1 review + 5 looked-up + 14 new");
+  assert.deepEqual(data.words.slice(0, 6).map((w) => w.en), ["stale", "mend", "brisk", "yield", "obscure", "harvest"], "most recently looked-up words first");
+  assert.deepEqual([data.words[1].ko, data.words[1].ipa, data.words[1].aliases], ["mend 찾은뜻", "ˌmend", ["mend찾"]], "looked-up word keeps the meaning from the set");
+  assert.deepEqual(data.words.slice(6, 10).map((w) => [w.en, w.from]), [["devotion", "devote"], ["delicate", "fragile"], ["reap", undefined], ["fresha", undefined]], "related words carry the looked-up word they came from; the looked-up word itself is not a new word");
+  assert.equal((await familyObject.storage.get("served:" + lookKid.id)).words.mend, today, "looked-up words are marked as served");
+  // 오늘의 단어를 풀었다: mend·devotion 만 틀림 → 다음 날 복습은 그 둘뿐(맞힌 stale·찾아본 단어 4개는 3일 뒤), 남은 찾아본 단어 2개가 나온다
+  await familyCase("/sync", { body: { child: lookKid, records: [rec("l2", hoursAgo(0.1), { total: 20, correct: 18, daily: today, missed: [{ en: "mend", ko: "mend 찾은뜻" }, { en: "devotion", ko: "devotion의 뜻" }] })] } }, 200);
+  anthropicCalls.length = 0;
+  data = await familyCase("/daily/" + lookKid.id, { body: { date: tomorrow } }, 200);
+  lookContent = anthropicCalls[0].messages[0].content;
+  assert.deepEqual(data.words.slice(0, 5).map((w) => [w.en, w.kind]), [["mend", "review"], ["devotion", "review"], ["fragile", "lookup"], ["devote", "lookup"], [data.words[4].en, "new"]], "missed words come back the next day, correct ones wait");
+  assert.equal(data.words.length, 20);
+  assert(lookContent.includes("비슷한 단어의 기준): fragile, devote, mend, brisk, yield, obscure, harvest\n"), "recently served looked-up words still guide related words");
+  // 3일 뒤(둘째 날 것은 풀지 않음): 풀지 않은 찾아본 단어와 틀린 단어가 먼저, 그다음 한 번 맞힌 지 3일 된 단어. 복습은 하루 20개의 4분의 1(5개)까지
+  data = await familyCase("/daily/" + lookKid.id, { body: { date: day4 } }, 200);
+  assert.deepEqual(data.words.filter((w) => w.kind === "review").map((w) => w.en), ["fragile", "devote", "mend", "devotion", "stale"], "due words: unanswered and missed first, then words answered once 3 days ago");
+  assert.deepEqual([data.words.length, data.words.filter((w) => w.kind === "lookup").length], [20, 0], "no looked-up words left to add");
+  await familyCase("/family/" + lookKid.id, { method: "DELETE", ...PARENT }, 200);
   // 오늘 것 다시 만들기(보호자 코드 + remake): 가족 코드는 있던 것을 그대로 받고, 보호자 코드는 오늘 것을 새로 만들어 바꾼다(날짜는 언제나 오늘)
   globalThis.fetch = dailyMock;
   const beforeRemake = await familyCase("/daily/" + kid.id + "?date=" + today, { method: "GET" }, 200);

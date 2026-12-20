@@ -127,6 +127,8 @@ code{background:#eef4ff;padding:1px 6px;border-radius:6px;font-size:13px}
 .daily-word{display:flex;gap:8px;padding:6px 0;border-top:1px solid #eef2f8;font-size:14px;align-items:center}
 .daily-word .tag{font-size:11px;border-radius:6px;padding:1px 6px;background:#eef4ff;color:#2c558f;font-weight:800;flex-shrink:0}
 .daily-word .tag.review{background:#fff3e7;color:#88541f}
+.daily-word .tag.lookup{background:#e9f7ee;color:#1f6b3d}
+.daily-word .from{margin-left:auto;font-size:12px;color:#5b6b82;white-space:nowrap}
 .question-row{border-top:1px solid var(--border);padding:10px 0}.question-row:first-child{border-top:0}
 .question-row strong{color:var(--navy);overflow-wrap:anywhere}
 .question-row .q-kind{display:block;font-size:14px;overflow-wrap:anywhere}
