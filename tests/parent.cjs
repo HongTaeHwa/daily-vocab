@@ -390,6 +390,35 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   await waitFor(() => page.isVisible("#settings"), "settings screen");
   assert((await textHas("#parentState", "연결됨 · 아이 2명")) && (await page.inputValue("#parentServer")) === DEFAULT_SERVER, "parent state and server");
   assert((await page.getAttribute("#openChildApp", "href")) === "./", "child app link");
+  // ---- ✏️ 내 오늘의 단어: 켜면 내 공부용 항목을 만들고(이름 비우면 ‘나’) 오늘의 단어를 켠다 → 연결 링크·수준 정하기 ----
+  assert((await textHas("#selfState", "꺼짐")) && (await page.isVisible("#selfStart")) && !(await page.isVisible("#selfActions")), "own daily words off at first");
+  const childPosts = paths("/family/children", "POST").length;
+  await page.click("#selfStart");
+  await waitFor(() => textHas("#selfState", "켜짐"), "own daily words on");
+  const selfReq = paths("/family/children", "POST")[childPosts];
+  const selfId = await page.evaluate(() => JSON.parse(localStorage.getItem("daily_vocab_parent_v1")).prefs.selfChildId);
+  assert(selfReq.body.name === "나" && selfReq.passcode === PARENT_CODE && children.has(selfId), "own entry created as 나: " + JSON.stringify(selfReq.body));
+  const selfPlanReq = paths("/family/" + selfId + "/plan", "POST");
+  assert(selfPlanReq.length === 1 && JSON.stringify(selfPlanReq[0].body) === JSON.stringify({ enabled: true }) && children.get(selfId).plan.enabled === true, "daily words enabled for the own entry");
+  assert((await textHas("#selfText", "‘나’(으)로 받아요")) && (await textHas("#selfText", "수준 ‘중2 상위권’ · 하루 10개")) && (await textHas("#selfText", "아직 내 공부에 연결하지 않았어요")), "own card text: " + (await text("#selfText")));
+  assert((await textHas("#selfStatus", "오늘의 단어를 켰어요")) && !(await page.isVisible("#selfStart")) && (await page.isVisible("#selfActions")), "own card actions");
+  const selfHref = await page.getAttribute("#selfLink", "href");
+  assert(selfHref.endsWith("/daily-vocab/?child=" + children.get(selfId).joinCode), "link joins this phone's study screens: " + selfHref);
+  await page.click("#selfPlan");
+  await waitFor(() => page.isVisible("#panelDaily"), "own entry's daily tab");
+  assert((await page.evaluate(() => location.hash)) === "#/child/" + selfId + "/daily" && (await page.isChecked("#planEnabled")), "level is set on the own entry's daily tab");
+  // 새로고침해도 기억하고, 내 공부가 연결되면(기기 1대) 문구가 바뀐다. 다른 아이들 화면은 그대로.
+  children.get(selfId).devices = { "dev-self": { label: "내 폰", lastSeenAt: new Date().toISOString() } };
+  await page.goto(url + "parent.html#/settings");
+  await waitFor(() => textHas("#selfState", "켜짐"), "own daily words remembered after reload");
+  await page.click("#refreshFamily");
+  await waitFor(() => textHas("#selfText", "내 공부에 연결됨"), "own card after reload: linked");
+  assert(await textHas("#selfState", "켜짐"), "own daily words remembered");
+  // 서버에서 그 항목을 지우면 다시 ‘꺼짐’(다시 켤 수 있다)
+  children.delete(selfId);
+  await page.click("#refreshFamily");
+  await waitFor(() => textHas("#selfState", "꺼짐"), "own card off once the entry is gone");
+  assert(await page.isVisible("#selfStart"), "can be turned on again");
   // ---- 내 공부 탭 → 아이용 화면(보호자 탭이 보임) → 보호자 탭으로 돌아오기 ----
   assert((await page.isVisible("#tabStudy")) && (await textHas("#tabStudy", "내 공부")), "study tab in the parent app");
   await page.click("#tabStudy");
