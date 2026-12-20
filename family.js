@@ -11,7 +11,8 @@
 //        restoreFloor(‘기록 전체 삭제’ 시각: 그 전에 끝난 기록은 자동으로 가져오지 않음), restoreSkip:[이 기기에서 하나씩 지운 기록 id](자동으로 가져오지 않음),
 //        childGone(보호자가 서버에서 지운 아이: 연결 해제 → 새 코드로 다시 연결할 때까지 서버 요청 중단),
 //        goneChildIds:[보호자가 서버에서 지운 아이 id](그 아이로 본 시험은 다음에 연결하는 아이가 이어받는다 — 아래 ‘기록의 주인’),
-//        settings:{timeLimitSec, setsLocked, dailyEnabled, dailyHour, remindHour, exam, fetchedAt}(보호자 설정, exam = 보호자가 보낸 종합 시험 | null),
+//        settings:{timeLimitSec, setsLocked, dailyEnabled, dailyHour, remindHour, exam, points, fetchedAt}(보호자 설정, exam = 보호자가 보낸 종합 시험 | null,
+//                  points = 서버가 준 포인트 요약 {enabled, rate, balance, today, streakDays} | null(옛 Worker) — 기기는 포인트를 계산하지 않는다),
 //        examResult:{examId, id, correct, total, completedAt} | null(이 기기에서 그 종합 시험을 처음 끝낸 결과),
 //        push:{mode:"push"|"native", deviceId, childId, endpoint, enabledAt, registeredAt(마지막으로 서버에 구독을 보낸 시각)} | null(이 기기에서 켠 알림)}
 //        daily_vocab_daily_v1  = {childId, date, words, level, note, fetchedAt, result?, disabled?, lastCheckedAt, lastError?}
@@ -79,6 +80,7 @@ function readFamily() {
       dailyHour: hourOrNull(f.settings?.dailyHour) ?? 16,
       remindHour: hourOrNull(f.settings?.remindHour),
       exam: validExam(f.settings?.exam),
+      points: validPoints(f.settings?.points),
       fetchedAt: typeof f.settings?.fetchedAt === "string" ? f.settings.fetchedAt : "",
     },
     examResult:
@@ -143,12 +145,14 @@ function applySettings(data) {
     dailyHour: hourOrNull(data?.dailyHour) ?? 16,
     remindHour: hourOrNull(data?.remindHour),
     exam: validExam(data?.exam), // 옛 Worker 는 보내지 않는다(null)
+    points: validPoints(data?.points), // 포인트 요약(옛 Worker 는 보내지 않는다 → null: 카드 없음)
     fetchedAt: new Date().toISOString(),
   };
   if (typeof data?.name === "string" && tidy(data.name)) family.childName = tidy(data.name).slice(0, 20); // 보호자가 이름을 바꿨으면 반영
   writeFamily();
   applySetsLock();
   renderExamCard();
+  renderPointCard();
   // 알림: 갤럭시 앱은 바뀐 시각으로 다시 예약하고, Web Push 는 구독이 사라졌거나 바뀌었으면 다시 등록한다
   nativeSchedule();
   refreshNotify();
@@ -212,6 +216,7 @@ function compactRecord(r) {
     ...(Number.isInteger(r.awayCount) && r.awayCount > 0 ? { awayCount: r.awayCount, awayMs: Number.isInteger(r.awayMs) ? r.awayMs : 0 } : {}),
     ...(Number.isInteger(r.timeouts) && r.timeouts > 0 ? { timeouts: r.timeouts } : {}),
     ...(Number.isInteger(r.aiPass) && r.aiPass > 0 ? { aiPass: r.aiPass } : {}),
+    ...(r.review === true ? { review: true } : {}), // 오답 복습(틀린 단어 다시 풀기): 포인트의 행동 적립
     missed: r.results
       .filter((x) => !x.pass)
       .slice(0, FAMILY_MISSED_LIMIT)
@@ -283,6 +288,7 @@ function syncReady() {
 }
 // quiz.js 의 saveSession 이 기록을 확정할 때(완료·중단) 부른다.
 function queueFamilySync(record) {
+  showFinishPoints(record); // 결과 화면의 포인트 줄(포인트가 켜진 연결 기기에서만)
   if (record.daily) noteDailyResult(record);
   if (record.exam) noteExamResult(record);
   // 갤럭시 앱 로컬 알림: 오늘 시험을 끝냈으니 오늘의 공부 리마인더는 건너뛴다(Web Push 리마인더는 서버가 기록을 보고 정한다)
@@ -320,7 +326,7 @@ async function flushFamilySync(options = {}) {
       force = false;
       const ids = family.pending.slice(0, FAMILY_BATCH);
       const records = ids.map((id) => compactRecord(historyRecords.find((r) => r.id === id)));
-      await familyRequest("/sync", {
+      const res = await familyRequest("/sync", {
         body: {
           child: { id: family.childId, name: family.childName },
           device: deviceInfo(),
@@ -334,10 +340,12 @@ async function flushFamilySync(options = {}) {
       family.lastSyncAt = new Date().toISOString();
       family.lastError = "";
       writeFamily();
+      notePointsFromSync(res, ids);
     }
   } catch (e) {
     family.lastError = noteChildGone(e) ? "" : e?.message || String(e);
     writeFamily();
+    notePointsFailed();
   } finally {
     syncInFlight = false;
     renderFamilySettings();
@@ -577,7 +585,7 @@ $("unlinkChild").onclick = () => {
   family = {
     ...family, childId: "", childName: "", joinCode: "", pendingCode: "", sendEnabled: false, pending: [], lastError: "", childGone: false,
     setsAcked: {}, setsDeleted: [], setsSyncedAt: "", setsError: "", restoreCheckedAt: "", restoreError: "", push: null, examResult: null,
-    settings: { timeLimitSec: 0, setsLocked: false, dailyEnabled: false, dailyHour: 16, remindHour: null, exam: null, fetchedAt: "" },
+    settings: { timeLimitSec: 0, setsLocked: false, dailyEnabled: false, dailyHour: 16, remindHour: null, exam: null, points: null, fetchedAt: "" },
   };
   writeFamily();
   dropPush(prevPush); // 이 기기의 알림도 끈다(서버 구독 삭제)
@@ -911,6 +919,146 @@ function startExam() {
 }
 $("startExam").onclick = () => startExam();
 
+// ---- 아이 기기: 포인트(docs/POINTS.md) ----
+// 적립은 가족 서버가 한다: 이 기기는 지금처럼 기록을 보내고(/sync), 응답의 points(요약 + 방금 적립된 항목)를 받아 보여 주기만 한다.
+// 요약은 /settings·/join 응답에도 온다(family.settings.points). 보호자가 켠 아이의 연결된 기기에서만 홈 카드·결과 화면 줄·포인트 화면이 보인다.
+function validPoints(p) {
+  if (!p || typeof p !== "object" || typeof p.enabled !== "boolean") return null;
+  const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  return { enabled: p.enabled, rate: n(p.rate) || 10, balance: n(p.balance), today: n(p.today), streakDays: n(p.streakDays) };
+}
+function pointsOn() {
+  return isLinked() && !family.childGone && family.settings.points?.enabled === true;
+}
+function renderPointCard() {
+  const on = pointsOn();
+  $("pointCard").classList.toggle("hidden", !on);
+  if (!on) return;
+  const p = family.settings.points;
+  $("pointBalance").textContent = `${Shared.numText(p.balance)}P`;
+  $("pointToday").textContent = [p.today ? `오늘 +${p.today}P` : "오늘은 아직 없어요", p.streakDays >= 2 ? `🔥 ${p.streakDays}일째` : ""].filter(Boolean).join(" · ");
+}
+// 결과 화면의 포인트 줄: 기록이 서버에 올라가 적립되면 바로 보여 준다. 중단한 시험·포인트가 꺼진 기기는 줄이 없다.
+let finishPointsFor = null; // 포인트 결과를 기다리는 기록(방금 끝낸 시험)
+function showFinishPoints(record) {
+  const box = $("finishPoints");
+  finishPointsFor = null;
+  box.textContent = "";
+  box.classList.add("hidden");
+  if (!pointsOn() || record.partial) return;
+  box.classList.remove("hidden");
+  if (!family.sendEnabled) {
+    box.textContent = "🪙 ‘기록 보내기’가 꺼져 있어 포인트가 쌓이지 않아요.";
+    return;
+  }
+  finishPointsFor = record;
+  box.textContent = "🪙 포인트를 확인하는 중…";
+}
+// 포인트를 못 받은 까닭(서버 규칙을 쉬운 말로). 서버가 정한 결과를 설명만 한다.
+function noPointsReason(r) {
+  if (r.review) return "틀린 단어 다시 풀기 포인트는 하루에 한 번 받아요.";
+  if (r.daily) return "오늘의 단어 포인트는 처음 푼 점수로 이미 받았어요.";
+  if (r.exam) return "이 종합 시험의 포인트는 처음 푼 점수로 이미 받았어요.";
+  if (r.results.length < 10) return "10문제보다 짧은 세트 시험은 포인트가 없어요.";
+  return "이번 시험은 포인트가 없어요. 세트 시험은 그날 그 세트를 처음 본 점수로, 하루 2개까지 받아요.";
+}
+function notePointsFromSync(res, ids) {
+  const p = validPoints(res?.points);
+  if (p) {
+    family.settings.points = p;
+    writeFamily();
+    renderPointCard();
+  }
+  const record = finishPointsFor;
+  if (!record || !ids.includes(record.id)) return;
+  finishPointsFor = null;
+  const box = $("finishPoints");
+  box.textContent = "";
+  if (!p || !p.enabled) {
+    box.classList.add("hidden"); // 옛 서버이거나 그사이 보호자가 껐다
+    return;
+  }
+  const earned = (Array.isArray(res.points.earned) ? res.points.earned : []).filter((e) => e && Number.isInteger(e.points) && (e.recordId === record.id || e.kind === "streak"));
+  if (!earned.length) {
+    box.textContent = "🪙 " + noPointsReason(record);
+    return;
+  }
+  const total = earned.reduce((n, e) => n + e.points, 0);
+  const list = Shared.h("ul");
+  for (const e of earned) {
+    const { title } = Shared.pointEntry(e);
+    list.append(Shared.h("li", {}, `+${e.points}P · ` + (e.kind === "score" ? `첫 점수 ${e.score}점` : title)));
+  }
+  box.append(Shared.h("span", {}, `🪙 +${total}P 받았어요 · 모은 포인트 ${Shared.numText(p.balance)}P`), list);
+}
+function notePointsFailed() {
+  if (finishPointsFor) $("finishPoints").textContent = "🪙 포인트는 기록이 올라가면 들어와요.";
+}
+// 포인트 화면: 잔액·보호자가 정한 비율로 바꾼 금액·내역(적립·교환·조정). 열 때마다 서버에서 새로 받는다.
+let pointsEntries = [], pointsMoreLeft = false, pointsLoading = false;
+function renderPointsView(status) {
+  const p = family.settings.points;
+  $("pointsBalance").textContent = `${Shared.numText(p?.balance)}P`;
+  $("pointsWon").textContent = p ? `= ${Shared.wonText(p.balance, p.rate)} (1P = ${p.rate}원)` : "";
+  const list = $("pointsList");
+  list.textContent = "";
+  for (const e of pointsEntries) {
+    const { title, detail } = Shared.pointEntry(e);
+    const d = new Date(e.at);
+    const when = Number.isNaN(d.getTime()) ? "" : `${d.getMonth() + 1}/${d.getDate()}`;
+    list.append(
+      Shared.h(
+        "div",
+        { class: "point-row" },
+        Shared.h("span", { class: "what" }, title, Shared.h("small", {}, [when, detail].filter(Boolean).join(" · "))),
+        Shared.h("span", { class: "amount" + (e.points < 0 ? " minus" : "") }, `${e.points > 0 ? "+" : "−"}${Shared.numText(Math.abs(e.points))}P`),
+      ),
+    );
+  }
+  $("pointsMore").classList.toggle("hidden", !pointsMoreLeft);
+  $("pointsMore").disabled = pointsLoading;
+  setFeedback(
+    $("pointsStatus"),
+    status ? status.kind : "info",
+    status ? status.text : pointsLoading ? "내역을 불러오는 중…" : pointsEntries.length ? "" : "아직 포인트 내역이 없어요. 시험을 끝까지 풀면 쌓여요.",
+  );
+}
+async function loadPoints(more = false) {
+  if (pointsLoading || !isLinked() || family.childGone || !syncPasscode()) return;
+  pointsLoading = true;
+  renderPointsView();
+  let status = null;
+  try {
+    const before = more && pointsEntries.length ? "&before=" + encodeURIComponent(pointsEntries[pointsEntries.length - 1].id) : "";
+    const data = await familyRequest("/points/" + encodeURIComponent(family.childId) + "?limit=50" + before, { method: "GET", passcode: syncPasscode() });
+    const entries = (Array.isArray(data?.entries) ? data.entries : []).filter((e) => e && typeof e.id === "string" && Number.isInteger(e.points));
+    pointsEntries = more ? [...pointsEntries, ...entries] : entries;
+    pointsMoreLeft = data?.more === true;
+    const p = validPoints(data?.points);
+    if (p) {
+      family.settings.points = p;
+      writeFamily();
+      renderPointCard();
+    }
+  } catch (e) {
+    if (!noteChildGone(e)) status = { kind: "bad", text: e?.message || String(e) };
+  } finally {
+    pointsLoading = false;
+    renderPointsView(status);
+  }
+}
+function openPoints() {
+  if (sessionRunning) return;
+  pointsEntries = [];
+  pointsMoreLeft = false;
+  showView("points");
+  renderPointsView();
+  loadPoints();
+}
+$("pointCard").onclick = () => openPoints();
+$("closePoints").onclick = () => showView("home");
+$("pointsMore").onclick = () => loadPoints(true);
+
 // ---- 아이 기기: 알림(2B) ----
 // 아이는 ‘🔔 이 기기에서 알림 받기’ 하나만 켠다. 시각은 보호자가 보호자 앱에서 정한다(오늘의 단어 시각 → 📬 도착, 공부 알림 시각 remindHour → ✏️ 리마인더).
 // Web Push(아이폰 홈 화면 앱·Android Chrome): 권한(사용자 터치 안) → GET /push/key → 구독 → POST /push/subscribe(가족 코드) → family.push.
@@ -1088,6 +1236,7 @@ function renderFamilySettings(progress) {
   }
   $("unlinkChild").classList.toggle("attention", linked && family.childGone); // 지워진 아이는 ‘연결 해제’가 다음 할 일이라 눈에 띄게
   renderExamCard(); // 연결 해제·서버에서 지워진 아이면 카드를 내린다
+  renderPointCard();
   const pill = $("familyState");
   pill.textContent = !linked
     ? "연결 안 됨"

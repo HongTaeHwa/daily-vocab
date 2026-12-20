@@ -85,7 +85,7 @@ code{background:#eef4ff;padding:1px 6px;border-radius:6px;font-size:13px}
 /* 아이 화면 */
 .child-top{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .child-top h2{margin:0;flex:1;min-width:0;overflow-wrap:anywhere}
-.subtabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:12px;background:#e6edf7;border-radius:14px;padding:4px}
+.subtabs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin-top:12px;background:#e6edf7;border-radius:14px;padding:4px}
 .subtab{border:0;background:none;border-radius:11px;padding:6px 2px;min-height:52px;font-weight:800;font-size:12px;color:#4e6785;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:0;line-height:1.25;text-align:center;word-break:keep-all}
 .subtab .ico{font-size:18px;line-height:1}
 .subtab.active{background:#fff;color:var(--blue);box-shadow:0 2px 6px #1c4b9220}
@@ -129,6 +129,13 @@ code{background:#eef4ff;padding:1px 6px;border-radius:6px;font-size:13px}
 .daily-word .tag.review{background:#fff3e7;color:#88541f}
 .daily-word .tag.lookup{background:#e9f7ee;color:#1f6b3d}
 .daily-word .from{margin-left:auto;font-size:12px;color:#5b6b82;white-space:nowrap}
+.point-total{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.point-total strong{font-size:32px;color:#6b4300}.point-total span{color:var(--muted);font-size:15px}
+.point-rules table{border-collapse:collapse;margin:10px 0}.point-rules th,.point-rules td{border:1px solid var(--border);padding:5px 14px;font-size:14px;text-align:center;background:#fff}.point-rules ul{margin:0;padding-left:18px}.point-rules li{margin:4px 0}
+.point-row{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--border);padding:10px 0}.point-row:first-child{border-top:0}.point-row .what{min-width:0;overflow-wrap:anywhere}.point-row .what small{display:block;color:var(--muted);font-size:13px}
+.point-row .amount{font-weight:900;white-space:nowrap;color:var(--green)}.point-row .amount.minus{color:var(--red)}
+.points-line{color:#6b4300;font-weight:700}
+#panelPoints input[type=number]{padding:10px 13px;flex:0 1 130px;min-width:100px}
+@media(max-width:480px){.subtabs{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .question-row{border-top:1px solid var(--border);padding:10px 0}.question-row:first-child{border-top:0}
 .question-row strong{color:var(--navy);overflow-wrap:anywhere}
 .question-row .q-kind{display:block;font-size:14px;overflow-wrap:anywhere}

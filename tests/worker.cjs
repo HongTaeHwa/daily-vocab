@@ -518,6 +518,7 @@ const { pathToFileURL } = require("url");
   const PARENT = { passcode: "parent-9999" };
   const child = { id: "11111111-2222-4333-8444-555555555555", name: " 하늘 " };
   const hoursAgo = (h) => new Date(Date.now() - h * 3600000).toISOString();
+  const POINTS_OFF = { enabled: false, rate: 10, balance: 0, earned: 0, redeemed: 0, today: 0, week: 0, streakDays: 0 }; // 포인트를 켜지 않은 아이의 요약
   const rec = (id, completedAt, extra = {}) => ({
     id, setName: "DAY04", mode: "en_ko", range: "121~130번", startedAt: completedAt, completedAt, total: 10, correct: 7, partial: false, activeMs: 65000,
     missed: [{ en: " authority ", ko: "권위", unknown: true }, { en: "devote", ko: "바치다" }, { en: "", ko: "x" }],
@@ -730,7 +731,7 @@ const { pathToFileURL } = require("url");
   assert.deepEqual(data.child.anchor.words, ["authority", "devote", "evident"], "anchor cleaned and deduped");
   assert.equal(data.child.anchor.setName, "중등 DAY05");
   assert.deepEqual(data.levelAnchor, { source: "device", sets: ["중등 DAY05"], count: 3 }, "without server sets the device anchor is the level anchor");
-  assert.deepEqual(data.child.plan, { enabled: false, level: "중2 상위권", dailyCount: 10, hour: 16, timeLimitSec: 0, setsLocked: false, remindHour: null }, "default plan");
+  assert.deepEqual(data.child.plan, { enabled: false, level: "중2 상위권", dailyCount: 10, hour: 16, timeLimitSec: 0, setsLocked: false, remindHour: null, pointsEnabled: false, pointRate: 10, pointsSince: null }, "default plan");
   assert.equal(data.today.exists, false);
   await familyCase("/sync", { body: { child: kid, anchor: { words: "nope" } } }, 400, "anchor");
   // 빈 앵커(기기에 손대지 않은 예제 세트뿐)는 저장된 수준 기준을 지우고, 앵커를 아예 안 보내면 그대로 둔다
@@ -762,7 +763,7 @@ const { pathToFileURL } = require("url");
   assert.equal(data.child.plan.timeLimitSec, 15);
   assert.equal(data.child.plan.dailyCount, 5, "other plan fields kept");
   data = await familyCase("/settings/" + kid.id, { method: "GET" }, 200);
-  assert.deepEqual(data, { childId: kid.id, name: "한결", timeLimitSec: 15, setsLocked: false, dailyEnabled: true, dailyHour: 16, remindHour: null, exam: null }, "settings for the device");
+  assert.deepEqual(data, { childId: kid.id, name: "한결", timeLimitSec: 15, setsLocked: false, dailyEnabled: true, dailyHour: 16, remindHour: null, exam: null, points: POINTS_OFF }, "settings for the device");
   await familyCase("/settings/99999999-aaaa-4bbb-8ccc-dddddddddddd", { method: "GET" }, 404, "unknown_child");
   await familyCase("/settings/" + kid.id, { method: "GET", passcode: "nope" }, 401);
   await familyCase("/settings/" + kid.id, { method: "POST", body: {} }, 404);
@@ -771,7 +772,7 @@ const { pathToFileURL } = require("url");
   data = await familyCase("/family/" + kid.id + "/plan", { ...PARENT, body: { setsLocked: true } }, 200);
   assert.deepEqual([data.child.plan.setsLocked, data.child.plan.timeLimitSec, data.child.plan.dailyCount], [true, 15, 5], "lock stored without touching the other plan fields");
   data = await familyCase("/settings/" + kid.id, { method: "GET" }, 200);
-  assert.deepEqual(data, { childId: kid.id, name: "한결", timeLimitSec: 15, setsLocked: true, dailyEnabled: true, dailyHour: 16, remindHour: null, exam: null }, "settings carry the lock to the device");
+  assert.deepEqual(data, { childId: kid.id, name: "한결", timeLimitSec: 15, setsLocked: true, dailyEnabled: true, dailyHour: 16, remindHour: null, exam: null, points: POINTS_OFF }, "settings carry the lock to the device");
   data = await familyCase("/family/" + kid.id + "/plan", { ...PARENT, body: { setsLocked: false } }, 200);
   assert.equal(data.child.plan.setsLocked, false, "lock released");
   await familyCase("/sync", { body: { child: kid, records: [rec("kt", hoursAgo(0.2), { total: 4, correct: 2, timeouts: 2, missed: [] })] } }, 200);
@@ -1210,6 +1211,154 @@ const { pathToFileURL } = require("url");
   assert.equal([...(await familyObject.storage.list({ prefix: "set:" + sid + ":" })).keys()].length, 0, "set keys removed with the child");
   assert.equal([...(await familyObject.storage.list({ prefix: "q:" + sid + ":" })).keys()].length, 0, "question keys removed with the child");
 
+  // ---- 포인트(docs/POINTS.md): /sync 가 처음 점수·행동에 따라 장부에 적고, 보호자가 교환·조정한다 ----
+  {
+    const realNow = Date.now;
+    // 가짜 시계의 1일째: 지금보다 1시간 넘게 뒤의 한국 시각 낮 12시(켠 시각(pointsSince, 실제 시각)보다 뒤이고, 몇 분 전 기록이 자정을 넘나들지 않게)
+    const base = (Math.floor((realNow() + 3600000 - 3 * 3600000) / 86400000) + 1) * 86400000 + 3 * 3600000;
+    let dayNo = 0;
+    const setDay = (n) => ((dayNo = n), (Date.now = () => base + n * 86400000));
+    const at = (minutesAgo = 1) => new Date(base + dayNo * 86400000 - minutesAgo * 60000).toISOString();
+    const kst = (iso) => new Date(Date.parse(iso) + 9 * 3600000).toISOString().slice(0, 10);
+    const kid = (await familyCase("/family/children", { ...PARENT, body: { name: "포인트" } }, 200)).child;
+    const who = { id: kid.id, name: "포인트" };
+    const planPath = "/family/" + kid.id + "/plan";
+    const ptPath = "/family/" + kid.id + "/points";
+    const syncP = async (...records) => (await familyCase("/sync", { body: { child: who, records } }, 200)).points;
+    const kinds = (p) => p.earned.map((e) => [e.kind, e.points]);
+    // 설정 검증·권한
+    await familyCase(planPath, { ...PARENT, body: { pointsEnabled: "yes" } }, 400, "pointsEnabled");
+    await familyCase(planPath, { ...PARENT, body: { pointRate: 7 } }, 400, "pointRate");
+    await familyCase(planPath, { body: { pointsEnabled: true } }, 401, "보호자 코드");
+    // 꺼져 있으면 /sync 응답에 포인트가 없고 요약은 꺼짐
+    assert.equal(await syncP(rec("pt-off", hoursAgo(0.1))), undefined, "no points while disabled");
+    let data = await familyCase("/settings/" + kid.id, { method: "GET" }, 200);
+    assert.deepEqual(data.points, POINTS_OFF, "settings: points off");
+    // 켜기: 다른 계획 항목 유지, 켠 시각 기록
+    await familyCase(planPath, { ...PARENT, body: { timeLimitSec: 15 } }, 200);
+    data = await familyCase(planPath, { ...PARENT, body: { pointsEnabled: true, pointRate: 20 } }, 200);
+    assert.deepEqual([data.child.plan.pointsEnabled, data.child.plan.pointRate, data.child.plan.timeLimitSec, typeof data.child.plan.pointsSince], [true, 20, 15, "string"], "plan keeps other fields");
+    assert.deepEqual([data.points.enabled, data.points.rate, data.points.balance], [true, 20, 0], "plan response carries the summary");
+    // 켜기 전에 끝낸 시험은 적립하지 않는다
+    let p = await syncP(rec("pt-before", hoursAgo(1)));
+    assert.deepEqual([p.earned, p.balance], [[], 0], "records finished before enabling earn nothing");
+    // 1일째: 세트 시험 처음 점수(9/10 → 90점 → 8P)
+    setDay(0);
+    p = await syncP(rec("pt-a1", at(30), { correct: 9, awayCount: 2, awayMs: 4000 }));
+    assert.deepEqual(kinds(p), [["score", 8]], "first score 90 → 8P");
+    assert.deepEqual([p.earned[0].setName, p.earned[0].mode, p.earned[0].score, p.earned[0].correct, p.earned[0].total, p.earned[0].recordId, p.earned[0].away, p.earned[0].day], ["DAY04", "en_ko", 90, 9, 10, "pt-a1", 2, kst(at(30))], "entry details (away flag kept)");
+    assert.deepEqual([p.enabled, p.rate, p.balance, p.today, p.week, p.streakDays], [true, 20, 8, 8, 8, 1], "summary after the first award");
+    // 같은 기록 다시 보내기·같은 세트 같은 방식 다시 풀기(100점이어도)는 없음
+    p = await syncP(rec("pt-a1", at(30), { correct: 9 }), rec("pt-a2", at(20), { correct: 10 }));
+    assert.deepEqual([p.earned, p.balance], [[], 8], "resent record and a retake of the same set+mode earn nothing");
+    // 중단·10문제 미만·미래 시각은 없음, 다른 방식은 따로 처음(100점 → 10P)
+    p = await syncP(
+      rec("pt-part", at(19), { setName: "DAY05", partial: true }),
+      rec("pt-short", at(18), { setName: "DAY06", total: 9, correct: 9 }),
+      rec("pt-future", new Date(base + 10 * 60000).toISOString(), { setName: "DAY07" }),
+      rec("pt-b1", at(17), { mode: "ko_en", correct: 10 }),
+    );
+    assert.deepEqual(kinds(p), [["score", 10]], "partial/short/future skipped, another mode counts");
+    // 세트 시험은 하루 2개까지
+    p = await syncP(rec("pt-c1", at(16), { setName: "DAY08", correct: 10 }));
+    assert.deepEqual([p.earned, p.balance], [[], 18], "third set test of the day earns nothing");
+    // 오늘의 단어: 문제 수 제한 없음, 처음 점수(5/5 → 10P) + 끝까지 +3, 다시 풀면 없음
+    const today = kst(at(15));
+    p = await syncP(rec("pt-d1", at(15), { setName: "오늘의 단어", total: 5, correct: 5, daily: today }));
+    assert.deepEqual(kinds(p), [["score", 10], ["daily_done", 3]], "daily words: score + done");
+    p = await syncP(rec("pt-d2", at(14), { setName: "오늘의 단어", total: 5, correct: 5, daily: today }));
+    assert.deepEqual(p.earned, [], "daily words once a day");
+    // 틀린 단어 다시 풀기: 하루 한 번 +2(점수 포인트 없음)
+    p = await syncP(rec("pt-r1", at(13), { range: "오답 복습", total: 3, correct: 3, review: true }), rec("pt-r2", at(12), { range: "오답 복습", total: 3, correct: 3, review: true }));
+    assert.deepEqual(kinds(p), [["review", 2]], "review once a day");
+    // 보호자 종합 시험: 지금 그 시험일 때 한 번(7/10 → 4P) + 끝내기 +5
+    await familyObject.storage.put("exam:" + kid.id, { id: "pt-exam-1", name: "종합 시험 12/20", words: [], createdAt: at(60) });
+    p = await syncP(rec("pt-e0", at(11), { setName: "종합 시험 12/20", exam: "other-exam" }));
+    assert.deepEqual(p.earned, [], "a different exam id earns nothing");
+    p = await syncP(rec("pt-e1", at(10), { setName: "종합 시험 12/20", exam: "pt-exam-1" }));
+    assert.deepEqual(kinds(p), [["score", 4], ["exam_done", 5]], "parent exam: score + done");
+    p = await syncP(rec("pt-e2", at(9), { setName: "종합 시험 12/20", exam: "pt-exam-1", correct: 10 }));
+    assert.deepEqual([p.earned, p.balance, p.today], [[], 42, 42], "parent exam once; 8+10+13+2+9 = 42");
+    // 연속: 2일째(짧은 시험만 본 뒤 제대로 한 시험), 3일째에 +3
+    setDay(1);
+    p = await syncP(rec("pt-s2", at(5)));
+    assert.deepEqual([kinds(p), p.streakDays, p.today, p.week], [[["score", 4]], 2, 4, 46], "day 2");
+    setDay(2);
+    p = await syncP(rec("pt-s3", at(5)));
+    assert.deepEqual([kinds(p), p.streakDays], [[["score", 4], ["streak", 3]], 3], "3-day streak bonus");
+    assert.equal(p.earned[1].streak, 3);
+    p = await syncP(rec("pt-s3b", at(4), { mode: "ko_en" }));
+    assert.deepEqual(kinds(p), [["score", 4]], "no second streak bonus the same day");
+    // 4일 넘게 지난 기록은 적립하지 않는다(켠 뒤에 끝낸 것이어도)
+    setDay(4);
+    p = await syncP(rec("pt-late", new Date(base + 30 * 60000).toISOString(), { setName: "DAY09" }));
+    assert.deepEqual(p.earned, [], "a record older than 3 days earns nothing");
+    // 하루 빠져서(4일째 없음) 5일째부터 다시 1일 → 7일째에 3일 보너스를 다시
+    p = await syncP(rec("pt-s5", at(5)));
+    assert.deepEqual([kinds(p), p.streakDays], [[["score", 4]], 1], "streak restarts after a missed day");
+    setDay(5);
+    await syncP(rec("pt-s6", at(5)));
+    for (let n = 6; n <= 10; n++) {
+      setDay(n);
+      p = await syncP(rec("pt-s" + (n + 1), at(5)));
+      const want = n === 6 ? [["score", 4], ["streak", 3]] : n === 10 ? [["score", 4], ["streak", 7]] : [["score", 4]];
+      assert.deepEqual(kinds(p), want, "streak day " + (n - 3));
+    }
+    assert.equal(p.streakDays, 7);
+    const earnedTotal = 42 + 4 + 7 + 4 + 4 + 4 + 4 * 5 + 3 + 7; // 95
+    assert.deepEqual([p.balance, p.earned.length], [earnedTotal, 2]);
+    // 내역: 아이 기기(가족 코드)와 보호자, 최신순·페이지
+    data = await familyCase("/points/" + kid.id + "?limit=2", { method: "GET" }, 200);
+    assert.deepEqual([data.entries.map((e) => e.kind), data.more, data.points.balance], [["streak", "score"], true, earnedTotal], "newest first");
+    const page2 = await familyCase("/points/" + kid.id + "?limit=2&before=" + encodeURIComponent(data.entries[1].id), { method: "GET" }, 200);
+    assert(page2.entries.length === 2 && page2.entries[0].id < data.entries[1].id, "next page starts before the cursor");
+    const all = await familyCase(ptPath + "?limit=200", { method: "GET", ...PARENT }, 200);
+    assert.deepEqual([all.entries.length, all.more, all.entries.reduce((n, e) => n + e.points, 0)], [20, false, earnedTotal], "ledger sums to the balance");
+    await familyCase("/points/" + kid.id + "?before=bad cursor!", { method: "GET" }, 400, "before");
+    await familyCase("/points/" + kid.id + "?limit=0", { method: "GET" }, 400, "limit");
+    await familyCase("/points/" + kid.id, { body: {} }, 404, "not_found");
+    await familyCase("/points/99999999-aaaa-4bbb-8ccc-dddddddddddd", { method: "GET" }, 404, "unknown_child");
+    await familyCase(ptPath, { method: "GET" }, 401, "보호자 코드");
+    // 교환·조정: 보호자 코드만, 검증, 잔액
+    await familyCase(ptPath, { body: { type: "redeem", points: 10 } }, 401, "보호자 코드");
+    for (const [body, field] of [
+      [{}, "type"], [{ type: "gift", points: 1 }, "type"], [{ type: "redeem", points: 0 }, "교환"], [{ type: "redeem", points: 1.5 }, "교환"],
+      [{ type: "adjust", points: 0, note: "x" }, "조정"], [{ type: "adjust", points: 5 }, "사유"], [{ type: "adjust", points: 10001, note: "x" }, "조정"],
+    ])
+      await familyCase(ptPath, { ...PARENT, body }, 400, field);
+    await familyCase(ptPath, { ...PARENT, body: { type: "redeem", points: earnedTotal + 1 } }, 400, "not_enough_points");
+    data = await familyCase(ptPath, { ...PARENT, body: { type: "redeem", points: 50, note: " 현금 " } }, 200);
+    assert.deepEqual([data.entry.kind, data.entry.points, data.entry.won, data.entry.rate, data.entry.note, data.points.balance, data.points.redeemed, data.points.earned], ["redeem", -50, 1000, 20, "현금", earnedTotal - 50, 50, earnedTotal], "redeem at the current rate");
+    data = await familyCase(ptPath, { ...PARENT, body: { type: "adjust", points: 5, note: "방 정리 칭찬" } }, 200);
+    assert.deepEqual([data.entry.kind, data.entry.points, data.entry.note, data.points.balance, data.points.today], ["adjust", 5, "방 정리 칭찬", earnedTotal - 45, 4 + 7], "adjust up (not counted as earned today)");
+    data = await familyCase(ptPath, { ...PARENT, body: { type: "adjust", points: -10000, note: "바로잡기" } }, 200);
+    assert.deepEqual([data.entry.points, data.points.balance], [-(earnedTotal - 45), 0], "adjust down stops at zero");
+    await familyCase(ptPath, { ...PARENT, body: { type: "adjust", points: -1, note: "x" } }, 400, "not_enough_points");
+    // 목록·상세·기기 설정·연결 응답의 요약
+    data = await familyCase("/family", { method: "GET", ...PARENT }, 200);
+    assert.deepEqual(data.children.find((c) => c.id === kid.id).points, { enabled: true, rate: 20, balance: 0, earned: earnedTotal, redeemed: 50, today: 11, week: 4 * 7 + 3 + 7, streakDays: 7 }, "list item summary");
+    data = await familyCase("/family/" + kid.id, { method: "GET", ...PARENT }, 200);
+    assert.equal(data.points.streakDays, 7, "detail summary");
+    data = await familyCase("/join", { body: { code: kid.joinCode, device: { id: "pt-device-0001", label: "태블릿" } } }, 200);
+    assert.deepEqual([data.points.enabled, data.points.rate], [true, 20], "join carries the summary");
+    // 이틀 뒤에는 연속이 끊긴 것으로 보인다
+    setDay(12);
+    data = await familyCase("/settings/" + kid.id, { method: "GET" }, 200);
+    assert.deepEqual([data.points.streakDays, data.points.today], [0, 0], "streak shows 0 after a missed day");
+    // 끄면 적립만 멈추고 잔액·내역은 남는다. 다시 켜면 그때부터
+    await familyCase(ptPath, { ...PARENT, body: { type: "adjust", points: 30, note: "선물" } }, 200);
+    await familyCase(planPath, { ...PARENT, body: { pointsEnabled: false } }, 200);
+    assert.equal(await syncP(rec("pt-x1", at(5))), undefined, "disabled again → no award");
+    data = await familyCase("/points/" + kid.id, { method: "GET" }, 200);
+    assert.deepEqual([data.points.enabled, data.points.balance, data.entries[0].note], [false, 30, "선물"], "balance and ledger stay while disabled");
+    data = await familyCase(ptPath, { ...PARENT, body: { type: "redeem", points: 30 } }, 200);
+    assert.equal(data.points.balance, 0, "redeem works while disabled");
+    Date.now = realNow;
+    // 아이를 지우면 장부·요약도 지운다
+    await familyCase("/family/" + kid.id, { method: "DELETE", ...PARENT }, 200);
+    assert.deepEqual([[...(await familyObject.storage.list({ prefix: "pt:" + kid.id + ":" })).keys()].length, await familyObject.storage.get("points:" + kid.id)], [0, undefined], "ledger removed with the child");
+  }
+
   // ---- 보호자가 보내는 종합 시험: POST·DELETE /family/<childId>/exam(보호자 코드) → /settings·/join·상세의 exam, /sync 의 exam 으로 완료 표시 ----
   const ekid = (await familyCase("/family/children", { ...PARENT, body: { name: "시험아이" } }, 200)).child;
   const echild = { id: ekid.id, name: "시험아이" };
@@ -1644,7 +1793,7 @@ const { pathToFileURL } = require("url");
   data = await pcase("/family/" + pkid.id + "/plan", { ...PARENT, body: { timeLimitSec: 10 } }, 200);
   assert.equal(data.child.plan.remindHour, 20, "remindHour kept when other fields change");
   data = await pcase("/settings/" + pkid.id, { method: "GET" }, 200);
-  assert.deepEqual(data, { childId: pkid.id, name: "용한", timeLimitSec: 10, setsLocked: false, dailyEnabled: true, dailyHour: 16, remindHour: 20, exam: null }, "device settings carry the alarm times");
+  assert.deepEqual(data, { childId: pkid.id, name: "용한", timeLimitSec: 10, setsLocked: false, dailyEnabled: true, dailyHour: 16, remindHour: 20, exam: null, points: POINTS_OFF }, "device settings carry the alarm times");
   data = await pcase("/join", { body: { code: pkid2.joinCode, device: { id: "child2-phone-1", label: "iPhone" } } }, 200);
   assert.deepEqual([data.dailyEnabled, data.dailyHour, data.remindHour], [false, 16, null], "join carries the alarm times");
 
@@ -1766,7 +1915,7 @@ const { pathToFileURL } = require("url");
   globalThis.fetch = dailyMock;
 
   console.log(
-    "PASS: worker CORS/origin/passcode/rate-limit/validation/sanitization/generated flag/define dictionary/grade judge/word lookup/tutor help/fallback retry/upstream error mapping/family store/detail window+record pages/daily words/child codes/set sync/parent exams/record restore/web push (key, subscriptions, VAPID JWT verified, aes128gcm decrypted, daily/exam/reminder/finish/summary, expiry cleanup)",
+    "PASS: worker CORS/origin/passcode/rate-limit/validation/sanitization/generated flag/define dictionary/grade judge/word lookup/tutor help/fallback retry/upstream error mapping/family store/detail window+record pages/daily words/child codes/set sync/parent exams/points (first score, actions, streak, redeem, adjust)/record restore/web push (key, subscriptions, VAPID JWT verified, aes128gcm decrypted, daily/exam/reminder/finish/summary, expiry cleanup)",
   );
 })().catch((e) => {
   console.error(e);

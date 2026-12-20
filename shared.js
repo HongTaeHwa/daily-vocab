@@ -61,6 +61,32 @@
   };
   const pctOf = (r) => (r.total ? Math.round((r.correct / r.total) * 100) : 0);
   const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+  // ---- 포인트(docs/POINTS.md): 두 앱이 내역을 같은 말로 보여 준다 ----
+  const POINT_RATES = [1, 5, 10, 20, 50, 100]; // 1P당 원(Worker 와 같은 목록)
+  const numText = (n) => Number(n || 0).toLocaleString("ko-KR");
+  const wonText = (points, rate) => `${numText(points * rate)}원`;
+  // 장부 항목 → {title, detail}. 점수 항목의 score·correct·total 은 그 시험을 처음 끝낸 결과다.
+  const pointEntry = (e) => {
+    const first = Number.isInteger(e?.score) ? `첫 점수 ${e.score}점` + (Number.isInteger(e.correct) && Number.isInteger(e.total) ? ` (${e.correct}/${e.total})` : "") : "";
+    switch (e?.kind) {
+      case "score":
+        return { title: e.daily ? "📬 오늘의 단어" : e.exam ? "📝 " + (e.setName || "종합 시험") : e.setName || "세트 시험", detail: [first, !e.daily && modeLabels[e.mode] ? modeLabels[e.mode] : ""].filter(Boolean).join(" · ") };
+      case "daily_done":
+        return { title: "오늘의 단어 끝까지 풀기", detail: "" };
+      case "review":
+        return { title: "틀린 단어 다시 풀기", detail: e.setName || "" };
+      case "exam_done":
+        return { title: "보호자 종합 시험 끝내기", detail: "" };
+      case "streak":
+        return { title: `🔥 ${e.streak}일 연속 공부`, detail: "" };
+      case "redeem":
+        return { title: "🎁 교환", detail: [Number.isInteger(e.won) ? `${numText(e.won)}원` : "", e.note || ""].filter(Boolean).join(" · ") };
+      case "adjust":
+        return { title: e.points > 0 ? "🎁 보호자 선물" : "보호자 조정", detail: e.note || "" };
+      default:
+        return { title: "포인트", detail: "" };
+    }
+  };
   const modeLabels = { read_meaning: "읽기 + 뜻", en_ko: "영어 → 한글", ko_en: "한글 → 영어·스펠링" };
 
   // ---- 상수 ----
@@ -415,6 +441,7 @@
     tidy, formatCode, hourLabel, relativeTime, durationText, dayKey, pctOf, WEEKDAYS, modeLabels,
     AI_SERVER_DEFAULT, normalizeServer, WORD_PATTERN, PLAN_LEVELS, TIME_LIMIT_CHOICES, REMIND_HOUR_CHOICES, planDefaults,
     deviceLabel,
+    POINT_RATES, numText, wonText, pointEntry,
     parseDraft, preparePhoto, canvasToBase64Jpeg,
     ApiError, apiRequest, describeApiError,
     readJson, writeJson,

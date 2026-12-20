@@ -119,7 +119,7 @@ function loadMissed() {
 loadMissed();
 
 // ---- 화면(뷰) 전환 ----
-const VIEWS = ["home", "quiz", "finish", "editor", "lookup", "history", "settings"];
+const VIEWS = ["home", "quiz", "finish", "editor", "lookup", "history", "settings", "points"];
 let currentView = "home";
 function showView(name, options = {}) {
   if (!VIEWS.includes(name)) name = "home";
@@ -138,7 +138,7 @@ function showView(name, options = {}) {
   for (const v of VIEWS) $(v).classList.toggle("active", v === name);
   document.body.classList.toggle("in-quiz", name === "quiz");
   for (const [tab, view] of [["tabHome", "home"], ["tabLookup", "lookup"], ["tabHistory", "history"], ["tabSettings", "settings"]]) {
-    const active = view === name || (view === "home" && (name === "finish" || name === "editor"));
+    const active = view === name || (view === "home" && (name === "finish" || name === "editor" || name === "points"));
     $(tab).classList.toggle("active", active);
     $(tab).setAttribute("aria-current", active ? "page" : "false");
   }
@@ -426,6 +426,7 @@ function renderHome() {
   renderResumeCard();
   if (typeof renderDailyCard === "function") renderDailyCard(); // family.js: 오늘의 단어 카드
   if (typeof renderExamCard === "function") renderExamCard(); // family.js: 보호자가 보낸 종합 시험 카드
+  if (typeof renderPointCard === "function") renderPointCard(); // family.js: 내 포인트 카드
   renderSetSummary();
   updateComboSummary(); // 방금 본 시험으로 ‘자주 틀린 단어’ 수가 바뀌었을 수 있다
   $("resumeEditor").classList.toggle("hidden", !window.editorOpen || currentView === "editor");
@@ -1101,7 +1102,7 @@ function saveSession(partial = false) {
   if (!sessionMeta || sessionMeta.saved) return;
   sessionMeta.saved = true;
   const childId = typeof recordChildId === "function" ? recordChildId() : ""; // family.js: 가족 기록함에 연결된 아이
-  const record = { id: sessionMeta.id, setId: sessionMeta.setId, setName: sessionMeta.setName, mode: sessionMeta.mode, range: sessionMeta.range, startedAt: sessionMeta.startedAt, completedAt: new Date().toISOString(), activeMs: Math.max(0, Math.round(sessionMeta.activeMs || 0)), ...(childId ? { childId } : {}), ...(sessionMeta.daily ? { daily: sessionMeta.daily } : {}), ...(sessionMeta.exam ? { exam: sessionMeta.exam } : {}), ...(sessionMeta.awayCount ? { awayCount: sessionMeta.awayCount, awayMs: sessionMeta.awayMs || 0 } : {}), ...(sessionMeta.timeouts ? { timeouts: sessionMeta.timeouts } : {}), ...(sessionMeta.aiPass ? { aiPass: sessionMeta.aiPass } : {}), results: results.map((x) => ({ ...x })) };
+  const record = { id: sessionMeta.id, setId: sessionMeta.setId, setName: sessionMeta.setName, mode: sessionMeta.mode, range: sessionMeta.range, startedAt: sessionMeta.startedAt, completedAt: new Date().toISOString(), activeMs: Math.max(0, Math.round(sessionMeta.activeMs || 0)), ...(childId ? { childId } : {}), ...(sessionMeta.daily ? { daily: sessionMeta.daily } : {}), ...(sessionMeta.exam ? { exam: sessionMeta.exam } : {}), ...(sessionMeta.awayCount ? { awayCount: sessionMeta.awayCount, awayMs: sessionMeta.awayMs || 0 } : {}), ...(sessionMeta.timeouts ? { timeouts: sessionMeta.timeouts } : {}), ...(sessionMeta.aiPass ? { aiPass: sessionMeta.aiPass } : {}), ...(sessionMeta.rangeValue === "missed" ? { review: true } : {}), results: results.map((x) => ({ ...x })) };
   if (partial) record.partial = true;
   const next = [record, ...historyRecords];
   if (!persistHistory(next)) { historyRecords = next; renderHistory(); }

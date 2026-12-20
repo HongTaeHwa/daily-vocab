@@ -4,11 +4,12 @@
 //       → router(해시 라우트; 뒤로 가기 = 해시 history) → views(라우트마다 한 화면을 store 스냅샷으로 그림) → actions(요청 → store.patch → 결과는 토스트·칸 아래 문구).
 // 캐시 우선: 마지막 응답을 먼저 그리고 앱 시작·화면 복귀·온라인 복귀·화면 진입 때 10분이 지났으면 뒤에서 새로 받는다.
 // 목록은 Shared.h 로 만들고(innerHTML 없음), 폼은 parent.html 의 정적 마크업에 값만 채운다(테스트가 보는 ID 유지).
-// 라우트: #/ 오늘 · #/children 아이들 · #/child/<id>/<records|sets|daily|settings|questions> · #/child/<id>/sets/<new|세트 id> 편집기 · #/settings · #/setup(코드 없으면 언제나 여기)
+// 라우트: #/ 오늘 · #/children 아이들 · #/child/<id>/<records|sets|daily|settings|questions|points> · #/child/<id>/sets/<new|세트 id> 편집기 · #/settings · #/setup(코드 없으면 언제나 여기)
 (function () {
   // ===== [core] 상수·도우미·저장소·상태·서버 요청·라우터·그리기 =====
   const { $, h, setFeedback, tidy, formatCode, hourLabel, relativeTime, durationText, dayKey, pctOf, WEEKDAYS, modeLabels,
-    AI_SERVER_DEFAULT, normalizeServer, PLAN_LEVELS, TIME_LIMIT_CHOICES, REMIND_HOUR_CHOICES, planDefaults, deviceLabel, apiRequest, readJson, writeJson } = Shared;
+    AI_SERVER_DEFAULT, normalizeServer, PLAN_LEVELS, TIME_LIMIT_CHOICES, REMIND_HOUR_CHOICES, planDefaults, deviceLabel, apiRequest, readJson, writeJson,
+    POINT_RATES, numText, wonText, pointEntry } = Shared;
   const PARENT_KEY = "daily_vocab_parent_v1";
   // 옛 아이 앱 보호자 모드가 쓰던 키(처음 한 번 이전한 뒤 보호자 것만 지운다. 아이 키의 다른 필드는 건드리지 않는다)
   const OLD_FAMILY_KEY = "daily_vocab_family_v1", OLD_AI_KEY = "daily_vocab_ai_v2", OLD_CACHE_KEY = "daily_vocab_family_cache_v1", OLD_MODE_KEY = "daily_vocab_mode_v1";
@@ -20,9 +21,9 @@
   const STORE_LIMIT = 1000000; // 저장 크기(문자) 상한: 넘으면 가장 오래 본 아이의 상세부터 저장하지 않는다
   const TIMEOUT_MS = 20000, SETS_TIMEOUT_MS = 60000, DAILY_TIMEOUT_MS = 90000, AI_TIMEOUT_MS = 130000;
   const JOIN_CODE = /^\d{6}$/;
-  const TABS = ["records", "sets", "daily", "settings", "questions"];
+  const TABS = ["records", "sets", "daily", "settings", "questions", "points"];
   const VIEW_IDS = ["setup", "today", "children", "child", "editor", "settings"];
-  const NOTE_IDS = ["setsStatus", "planStatus", "linkStatus", "nameStatus", "limitStatus", "remindStatus", "deleteStatus", "missedStatus", "recordsStatus", "dailySetStatus", "examStatus"];
+  const NOTE_IDS = ["setsStatus", "planStatus", "linkStatus", "nameStatus", "limitStatus", "remindStatus", "deleteStatus", "missedStatus", "recordsStatus", "dailySetStatus", "examStatus", "pointsSetStatus", "redeemStatus", "adjustStatus"];
 
   const enc = encodeURIComponent;
   const nowIso = () => new Date().toISOString();
@@ -354,6 +355,9 @@
     // 종합 시험 보내기·거두기. 옛 Worker 에는 없다(404 not_found → ‘다시 배포’ 문구)
     sendExam: (id, body) => api.request(`/family/${enc(id)}/exam`, { method: "POST", body, timeout: SETS_TIMEOUT_MS }),
     deleteExam: (id) => api.request(`/family/${enc(id)}/exam`, { method: "DELETE" }),
+    // 포인트 내역(before = 앞 페이지 마지막 항목 id)·교환·조정. 옛 Worker 에는 없다(404 not_found)
+    pointsList: (id, before) => api.request(`/family/${enc(id)}/points?limit=50` + (before ? "&before=" + enc(before) : "")),
+    pointsAction: (id, body) => api.request(`/family/${enc(id)}/points`, { method: "POST", body }),
   };
   const WRONG_CODE = "보호자 코드가 맞지 않아요. 다시 입력해 주세요.";
   let setupNote = null; // 코드 입력 화면에 보일 안내 {kind, text}
@@ -467,6 +471,7 @@
         },
       }));
       if (validChild(data?.child)) putChild(data.child);
+      if (data?.points) patchChild(id, { points: data.points }); // 포인트 요약(옛 Worker 는 보내지 않는다)
     } catch (e) {
       if (e?.code === "unknown_child") {
         const name = childById(id)?.name || "그 아이";
@@ -755,6 +760,7 @@
       head,
       h("p", { class: "card-line" }, dailyText(c)),
       warnings.length ? h("p", { class: "warn-line" }, warnings.join(" · ")) : null,
+      c.points?.enabled === true ? h("p", { class: "card-line points-line" }, `🪙 ${numText(c.points.balance)}P` + (c.points.today ? ` (오늘 +${c.points.today})` : "")) : null,
       c.questionCount ? h("p", { class: "card-line" }, `📷 물어본 문제 ${c.questionCount}개` + (c.lastQuestionAt ? ` · 마지막 ${relativeTime(c.lastQuestionAt)}` : "")) : null,
       weekStrip(stats.days),
       trendText(stats.week, stats.prevWeek),
@@ -2009,6 +2015,174 @@
           q.summary ? h("p", null, q.summary) : null,
         ),
       );
+  };
+
+  // ===== [points] 포인트 탭(docs/POINTS.md): 잔액·설정(켜기, 1P당 원)·교환·조정·내역 =====
+  // 요약은 아이 항목의 points(목록·상세·계획·교환 응답)이고 내역은 이 세션 동안만 둔다(저장 안 함). 옛 Worker 는 points 가 없어 ‘다시 배포’ 안내만 보인다.
+  function validPoints(p) {
+    if (!p || typeof p !== "object" || typeof p.enabled !== "boolean") return null;
+    const n = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+    return { enabled: p.enabled, rate: POINT_RATES.includes(p.rate) ? p.rate : 10, balance: n(p.balance), earned: n(p.earned), redeemed: n(p.redeemed), today: n(p.today), week: n(p.week), streakDays: n(p.streakDays) };
+  }
+  const pointLedgers = new Map(); // 아이 id → {entries, more, loading, error, fetchedAt}
+  let pointsBusy = false;
+  const ledgerOf = (id) => pointLedgers.get(id) || null;
+  async function loadLedger(id, more = false) {
+    const cur = ledgerOf(id) || { entries: [], more: false, loading: false, error: "", fetchedAt: "" };
+    if (cur.loading) return;
+    pointLedgers.set(id, { ...cur, loading: true, error: "" });
+    scheduleRender();
+    try {
+      const before = more && cur.entries.length ? cur.entries[cur.entries.length - 1].id : "";
+      const data = await api.pointsList(id, before);
+      const entries = (Array.isArray(data?.entries) ? data.entries : []).filter((e) => e && typeof e.id === "string" && Number.isInteger(e.points));
+      pointLedgers.set(id, { entries: more ? [...cur.entries, ...entries] : entries, more: data?.more === true, loading: false, error: "", fetchedAt: nowIso() });
+      if (data?.points) patchChild(id, { points: data.points });
+    } catch (e) {
+      pointLedgers.set(id, { ...cur, loading: false, error: failure(e), fetchedAt: nowIso() });
+    } finally {
+      scheduleRender();
+    }
+  }
+  function ledgerRow(e) {
+    const { title, detail } = pointEntry(e);
+    const d = new Date(e.at);
+    const when = Number.isNaN(d.getTime()) ? "" : `${d.getMonth() + 1}/${d.getDate()}`;
+    const away = e.away ? `⚠️ 화면 이탈 ${e.away}회` : "";
+    return h(
+      "div",
+      { class: "point-row", dataset: { kind: e.kind } },
+      h("span", { class: "what" }, title, h("small", null, [when, detail, away].filter(Boolean).join(" · "))),
+      h("span", { class: "amount" + (e.points < 0 ? " minus" : "") }, `${e.points > 0 ? "+" : "−"}${numText(Math.abs(e.points))}P`),
+    );
+  }
+  $("pointsRate").append(...POINT_RATES.map((r) => h("option", { value: String(r) }, `1P = ${r}원`)));
+  function redeemPreview(p) {
+    const n = Number($("redeemPoints").value);
+    $("redeemWon").textContent = Number.isInteger(n) && n > 0 ? `${numText(n)}P = ${wonText(n, p.rate)}` + (n > p.balance ? ` · 지금 ${numText(p.balance)}P 있어요` : "") : `지금 ${numText(p.balance)}P = ${wonText(p.balance, p.rate)}`;
+  }
+  panels.points = (c) => {
+    const p = validPoints(c.points);
+    $("pointsOld").classList.toggle("hidden", Boolean(p));
+    $("pointsMain").classList.toggle("hidden", !p);
+    if (!p) return;
+    if (!pointsBusy) {
+      $("pointsEnabled").checked = p.enabled;
+      $("pointsRate").value = String(p.rate);
+    }
+    $("pointsState").textContent = p.enabled ? "켜짐" : "꺼짐";
+    $("pointsState").className = "pill " + (p.enabled ? "ok" : "warn");
+    $("pointsBalance").textContent = `${numText(p.balance)}P`;
+    $("pointsWon").textContent = `= ${wonText(p.balance, p.rate)}`;
+    $("pointsStats").textContent = [`오늘 +${p.today}P`, `최근 7일 +${p.week}P`, p.streakDays ? `🔥 ${p.streakDays}일 연속` : "", `지금까지 ${numText(p.earned)}P 모음`, p.redeemed ? `${numText(p.redeemed)}P 교환` : ""].filter(Boolean).join(" · ");
+    redeemPreview(p);
+    for (const id of ["pointsEnabled", "pointsRate", "redeemGo", "adjustGo"]) $(id).disabled = pointsBusy;
+    const ledger = ledgerOf(c.id);
+    if (!ledger || (!ledger.loading && !isFresh(ledger.fetchedAt))) loadLedger(c.id);
+    const box = $("pointsLedger");
+    const key = JSON.stringify([c.id, ledger?.fetchedAt || "", ledger?.entries.length || 0, ledger?.entries[0]?.id || ""]);
+    if (box.dataset.key !== key) {
+      box.dataset.key = key;
+      box.textContent = "";
+      for (const e of ledger?.entries || []) box.append(ledgerRow(e));
+    }
+    $("pointsMore").classList.toggle("hidden", !ledger?.more);
+    $("pointsMore").disabled = Boolean(ledger?.loading);
+    setFeedback(
+      $("pointsLedgerStatus"),
+      ledger?.error ? "bad" : "info",
+      ledger?.error ? ledger.error : !ledger || (ledger.loading && !ledger.entries.length) ? "내역을 불러오는 중…" : ledger.entries.length ? "" : p.enabled ? "아직 내역이 없어요. 아이가 시험을 끝까지 풀면 쌓여요." : "아직 내역이 없어요. ‘포인트 사용’을 켜면 그때부터 쌓여요.",
+    );
+  };
+  $("pointsMore").onclick = () => {
+    const c = currentChild();
+    if (c) loadLedger(c.id, true);
+  };
+  $("redeemPoints").oninput = () => {
+    const p = validPoints(currentChild()?.points);
+    if (p) redeemPreview(p);
+  };
+  // 포인트 사용·교환 비율: 바꾸는 즉시 계획(plan)에 그 항목만 저장한다(제한 시간과 같은 방식).
+  async function savePointSetting(patch, done) {
+    const c = currentChild();
+    if (!c || pointsBusy) return;
+    pointsBusy = true;
+    note(c.id, "pointsSetStatus", "info", "저장하는 중…");
+    scheduleRender();
+    try {
+      const data = await api.savePlan(c.id, patch);
+      putPlan(c.id, data, patch);
+      if (data?.points) patchChild(c.id, { points: data.points });
+      const text = done(c);
+      note(c.id, "pointsSetStatus", "good", text);
+      toast(text, "good");
+    } catch (e) {
+      note(c.id, "pointsSetStatus", "bad", "저장 실패: " + failure(e));
+    } finally {
+      pointsBusy = false;
+      scheduleRender();
+    }
+  }
+  $("pointsEnabled").onchange = () => {
+    const on = $("pointsEnabled").checked;
+    savePointSetting({ pointsEnabled: on }, (c) => (on ? `포인트를 켰어요. 지금부터 ${c.name}이(가) 끝낸 시험이 쌓여요.` : "포인트를 껐어요. 잔액과 내역은 그대로 남아요."));
+  };
+  $("pointsRate").onchange = () => {
+    const rate = Number($("pointsRate").value);
+    savePointSetting({ pointRate: rate }, () => `저장했어요. 1P = ${rate}원으로 바꿨어요.`);
+  };
+  // 교환·조정: 서버 장부에 적고 응답의 요약·항목으로 화면을 맞춘다.
+  async function pointAction(c, body, statusId, done) {
+    pointsBusy = true;
+    note(c.id, statusId, "info", "적는 중…");
+    scheduleRender();
+    try {
+      const data = await api.pointsAction(c.id, body);
+      if (data?.points) patchChild(c.id, { points: data.points });
+      const cur = ledgerOf(c.id);
+      if (cur && data?.entry) pointLedgers.set(c.id, { ...cur, entries: [data.entry, ...cur.entries] });
+      const text = done(validPoints(data?.points), data?.entry);
+      note(c.id, statusId, "good", text);
+      toast(text, "good");
+      return true;
+    } catch (e) {
+      note(c.id, statusId, "bad", (e?.code === "not_enough_points" ? "" : "적지 못했어요: ") + failure(e));
+      return false;
+    } finally {
+      pointsBusy = false;
+      scheduleRender();
+    }
+  }
+  $("redeemGo").onclick = async () => {
+    const c = currentChild();
+    const p = validPoints(c?.points);
+    if (!c || !p || pointsBusy) return;
+    const n = Number($("redeemPoints").value);
+    if (!Number.isInteger(n) || n < 1) return note(c.id, "redeemStatus", "bad", "교환할 포인트를 숫자로 적어 주세요.");
+    if (n > p.balance) return note(c.id, "redeemStatus", "bad", `포인트가 모자라요. 지금 ${numText(p.balance)}P 있어요.`);
+    if (!confirm(`${c.name}의 ${numText(n)}P(${wonText(n, p.rate)})를 교환했다고 적을까요? 잔액에서 빠지고 아이 앱 내역에 보여요.`)) return;
+    const ok = await pointAction(c, { type: "redeem", points: n, note: $("redeemNote").value.trim() }, "redeemStatus", (next) => `교환했어요. ${numText(n)}P → ${wonText(n, p.rate)} · 남은 포인트 ${numText(next?.balance)}P`);
+    if (ok) {
+      $("redeemPoints").value = "";
+      $("redeemNote").value = "";
+      scheduleRender();
+    }
+  };
+  $("adjustGo").onclick = async () => {
+    const c = currentChild();
+    if (!c || pointsBusy) return;
+    const n = Number($("adjustPoints").value);
+    const why = $("adjustNote").value.trim();
+    if (!Number.isInteger(n) || n === 0) return note(c.id, "adjustStatus", "bad", "더할 포인트는 10, 뺄 포인트는 -10처럼 숫자로 적어 주세요.");
+    if (!why) return note(c.id, "adjustStatus", "bad", "사유를 적어 주세요. 아이 앱 내역에 함께 보여요.");
+    const ok = await pointAction(c, { type: "adjust", points: n, note: why }, "adjustStatus", (next, entry) => {
+      const applied = Number.isInteger(entry?.points) ? entry.points : n;
+      return `${applied > 0 ? `${numText(applied)}P 더했어요` : `${numText(-applied)}P 뺐어요`} · 지금 ${numText(next?.balance)}P`;
+    });
+    if (ok) {
+      $("adjustPoints").value = "";
+      $("adjustNote").value = "";
+    }
   };
 
   // ===== [start] 시작: 탭·새로고침·라우터·자동 갱신 =====
