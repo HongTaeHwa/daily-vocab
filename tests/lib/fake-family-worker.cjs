@@ -190,7 +190,7 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
         c.records.set(r.id, r);
         if (!c.lastTestAt || r.completedAt > c.lastTestAt) c.lastTestAt = r.completedAt;
         const d = r.daily && !r.partial ? dailies.get(c.id + ":" + r.daily) : null;
-        if (d) d.completed = { recordId: r.id, correct: r.correct, total: r.total, completedAt: r.completedAt };
+        if (d && !(d.remadeAt && r.completedAt < d.remadeAt)) d.completed = { recordId: r.id, correct: r.correct, total: r.total, completedAt: r.completedAt };
         // 종합 시험: 그 시험 id 의 완료 기록 중 가장 먼저 끝낸 것
         if (exam && c.exam && r.exam === c.exam.id && !r.partial && (!c.exam.completed || r.completedAt < c.exam.completed.completedAt))
           c.exam = { ...c.exam, completed: { recordId: r.id, correct: r.correct, total: r.total, completedAt: r.completedAt } };
@@ -229,6 +229,13 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
       if (!c) return unknownChild();
       const date = (req.method() === "GET" ? url.searchParams.get("date") : body?.date) || localDate();
       const existing = dailies.get(c.id + ":" + date);
+      // 보호자의 ‘오늘 것 다시 만들기’: 새 단어(re…)로 바꾸고 remadeAt 을 붙인다(완료 표시는 사라진다)
+      if (existing && req.method() === "POST" && body?.remake === true && passcode === parentCode && planOf(c).enabled) {
+        const made = makeDaily(c, date);
+        made.words = made.words.map((w) => (w.kind === "new" ? { ...w, en: "re" + w.en } : w));
+        made.remadeAt = made.createdAt;
+        return reply(route, 200, made);
+      }
       if (existing) return reply(route, 200, existing);
       if (!planOf(c).enabled) return reply(route, 409, { error: "plan_disabled", message: "보호자가 아직 오늘의 단어를 켜지 않았어요." });
       if (req.method() === "GET") return reply(route, 404, { error: "no_daily", message: "오늘의 단어가 아직 없어요." });
@@ -365,6 +372,7 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
       today: { date: localDate(), exists: Boolean(d), words: d?.words || [], note: "", completed: d?.completed || null },
       questions: c.questions || [],
       ...examField(c),
+      ...(c.levelAnchor ? { levelAnchor: c.levelAnchor } : {}), // 아이 항목에 직접 넣으면 준다(없으면 2026-12-15 전 Worker 처럼 생략)
     });
   });
 

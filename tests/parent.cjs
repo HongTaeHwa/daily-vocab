@@ -68,6 +68,7 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   haneul.setStore.set("haneul-day04", { id: "haneul-day04", name: "하늘 DAY04", words: [{ id: 121, en: "authority", ko: "권위", aliases: [], ipa: "əˈθɔːrəti" }], updatedAt: noonDaysAgo(2) });
   haneul.plan = { enabled: true, level: "중2 상위권", dailyCount: 10, hour: 16 };
   haneul.anchor = { setName: "하늘 DAY04", words: ["authority", "devote", "indicate"] };
+  haneul.levelAnchor = { source: "sets", sets: ["하늘 DAY06", "하늘 DAY05", "하늘 DAY04"], count: 60 }; // Worker 가 실제로 쓰는 수준 기준
   const dailyWords = Array.from({ length: 10 }, (_, i) => ({ id: i + 1, en: "word" + i, ko: "뜻" + i, ipa: "", aliases: [], kind: i < 3 ? "review" : i < 5 ? "lookup" : "new", ...(i === 5 ? { from: "word3" } : {}) })); // 복습 3 · 찾아본 단어 2 · 새 단어 5(첫 새 단어는 word3 과 비슷해서)
   dailies.set(HANEUL + ":" + localDate(), { childId: HANEUL, date: localDate(), level: "중2 상위권", words: dailyWords, note: "", completed: { recordId: "r1", correct: 7, total: 10, completedAt: minutesAgo(1) } });
   fake.seedChild(DUL, "둘째", DUL_CODE); // 아직 기기가 없다
@@ -231,7 +232,27 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   await page.click("#subDaily");
   await waitFor(() => page.isVisible("#panelDaily"), "daily tab again");
   assert((await page.isChecked("#planEnabled")) && (await page.inputValue("#planLevel")) === "중2 상위권" && (await page.inputValue("#planCount")) === "10" && (await page.inputValue("#planHour")) === "16", "plan fields");
-  assert((await textHas("#planAnchor", "하늘 DAY04")) && (await textHas("#planAnchor", "3단어")), "level anchor: " + (await text("#planAnchor")));
+  // 수준 기준 줄: Worker 가 실제로 쓰는 기준(교재 세트 3개 · 60단어). 아이 기기가 보낸 앵커(하늘 DAY04 · 3단어)가 아니다.
+  assert(
+    (await textHas("#planAnchor", "수준 기준 세트: 하늘 DAY06 · 하늘 DAY05 · 하늘 DAY04 · 60단어")) && (await textHas("#planAnchor", "교재 세트 3개에서")) && !(await textHas("#planAnchor", "3단어")),
+    "level anchor: " + (await text("#planAnchor")),
+  );
+  const anchorLines = await page.evaluate(() => {
+    const line = window.ParentApp.anchorLine;
+    const child = { anchor: { setName: "하늘 DAY04", words: ["a", "b", "c"] } };
+    return [
+      line(child, undefined), // 옛 Worker
+      line(child, { source: "device", sets: ["하늘 DAY04"], count: 3 }),
+      line({}, { source: "none", sets: [], count: 0 }),
+      line(child, { source: "sets", sets: ["A"], count: 20 }),
+      line(child, { source: "sets", sets: "nope", count: 20 }), // 잘못된 값 → 기기 앵커
+    ];
+  });
+  assert(
+    anchorLines[0].includes("하늘 DAY04 · 3단어 (아이 기기가") && anchorLines[1] === anchorLines[0] && anchorLines[2].includes("아직 없어요") &&
+      anchorLines[3].includes("수준 기준 세트: A · 20단어 (최근에 고친 교재 세트 1개에서") && anchorLines[4] === anchorLines[0],
+    "anchor line rules: " + JSON.stringify(anchorLines),
+  );
   await page.selectOption("#planCount", "15");
   await page.selectOption("#planLevel", "고1·수능 기초");
   await page.click("#savePlan");
@@ -245,9 +266,25 @@ const { fakePushScript } = require("./lib/fake-push.cjs");
   await page.click("#savePlan");
   await waitFor(() => paths("/family/" + HANEUL + "/plan", "POST").length === 4, "second plan save");
   assert(paths("/family/" + HANEUL + "/plan", "POST")[3].body.level === "중3 상위권", "custom level sent");
+  // 오늘 것이 이미 있으니 같은 버튼이 ‘다시 만들기’: 확인 창을 취소하면 요청 없음, 확인하면 {remake:true}(보호자 코드) → 새 단어·완료 표시 지움
+  assert((await text("#makeDailyNow")).includes("오늘 것 다시 만들기"), "button offers a remake: " + (await text("#makeDailyNow")));
+  page.once("dialog", (d) => d.dismiss());
   await page.click("#makeDailyNow");
-  await waitFor(() => textHas("#planStatus", "준비됐어요"), "make-now reports the words");
-  assert(paths("/daily/" + HANEUL, "POST").length === 1 && paths("/daily/" + HANEUL, "POST")[0].passcode === PARENT_CODE, "make-now uses the parent code");
+  await new Promise((r) => setTimeout(r, 300));
+  assert(paths("/daily/" + HANEUL, "POST").length === 0, "cancelled remake sends nothing");
+  let remakeAsked = "";
+  page.once("dialog", (d) => {
+    remakeAsked = d.message();
+    d.accept();
+  });
+  await page.click("#makeDailyNow");
+  await waitFor(() => textHas("#planStatus", "새로 만들어 보냈어요"), "remake reports the words");
+  assert(remakeAsked.includes("다시 보낼까요") && remakeAsked.includes("하늘"), "remake confirm: " + remakeAsked);
+  assert(
+    paths("/daily/" + HANEUL, "POST").length === 1 && paths("/daily/" + HANEUL, "POST")[0].passcode === PARENT_CODE && paths("/daily/" + HANEUL, "POST")[0].body.remake === true,
+    "remake uses the parent code: " + JSON.stringify(paths("/daily/" + HANEUL, "POST")[0]?.body),
+  );
+  assert(Boolean(dailies.get(HANEUL + ":" + localDate()).remadeAt) && (await textHas("#dailyPreview", "아직 안")), "remade on the server, completion cleared: " + (await text("#dailyPreview")).slice(0, 60));
   await page.uncheck("#planEnabled");
   await page.click("#savePlan");
   await waitFor(() => textHas("#planStatus", "만들지 않아요"), "plan disabled message");

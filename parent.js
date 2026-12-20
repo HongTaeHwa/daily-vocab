@@ -349,7 +349,7 @@
     renameChild: (id, name) => api.request(`/family/${enc(id)}/name`, { method: "POST", body: { name } }),
     regenCode: (id) => api.request(`/family/${enc(id)}/code`, { method: "POST", body: {} }),
     deleteChild: (id) => api.request("/family/" + enc(id), { method: "DELETE" }),
-    makeDaily: (id) => api.request("/daily/" + enc(id), { method: "POST", body: {}, timeout: DAILY_TIMEOUT_MS }),
+    makeDaily: (id, remake = false) => api.request("/daily/" + enc(id), { method: "POST", body: remake ? { remake: true } : {}, timeout: DAILY_TIMEOUT_MS }),
     // 종합 시험 보내기·거두기. 옛 Worker 에는 없다(404 not_found → ‘다시 배포’ 문구)
     sendExam: (id, body) => api.request(`/family/${enc(id)}/exam`, { method: "POST", body, timeout: SETS_TIMEOUT_MS }),
     deleteExam: (id) => api.request(`/family/${enc(id)}/exam`, { method: "DELETE" }),
@@ -459,6 +459,7 @@
             questions: (Array.isArray(data?.questions) ? data.questions : []).filter((q) => q && typeof q === "object"),
             today: data?.today || null,
             exam: validExam(data?.exam), // 옛 Worker 는 보내지 않는다(null)
+            levelAnchor: validLevelAnchor(data?.levelAnchor), // 2026-12-15 전 Worker 는 보내지 않는다(null → 아이 기기가 보낸 앵커로 표시)
             fetchedAt: at,
             viewedAt: at,
           },
@@ -1402,14 +1403,26 @@
       (up ? `, 자주 틀린 단어 ${sug.missed}개` : "") +
       ` · 지금 수준 ‘${sug.from}’. 제안만 해요(‘적용’을 눌러야 바뀌어요).`;
   }
+  // 서버가 보낸 값만 쓴다: { source: "sets"|"device"|"none", sets: [이름], count }
+  function validLevelAnchor(a) {
+    if (!a || typeof a !== "object" || !["sets", "device", "none"].includes(a.source) || !Array.isArray(a.sets) || !Number.isInteger(a.count) || a.count < 0) return null;
+    return { source: a.source, sets: a.sets.filter((n) => typeof n === "string").slice(0, 5), count: a.count };
+  }
+  // 오늘의 단어 탭의 ‘수준 기준’ 줄(순수 함수). Worker 가 실제로 쓰는 기준(levelAnchor)을 보여 주고, 옛 Worker 면 아이 기기가 보낸 앵커(child.anchor)로.
+  function anchorLine(c, levelAnchor) {
+    const la = validLevelAnchor(levelAnchor);
+    if (la?.source === "sets" && la.count)
+      return `수준 기준 세트: ${la.sets.map((n) => n || "(이름 없음)").join(" · ")} · ${la.count}단어 (최근에 고친 교재 세트 ${la.sets.length}개에서 고르게 가져와요. ‘찾아본 단어’·‘복습’·‘오늘의 단어’ 세트는 빼요)`;
+    const anchor = c?.anchor;
+    return anchor?.words?.length
+      ? `수준 기준 세트: ${anchor.setName || "(이름 없음)"} · ${anchor.words.length}단어 (아이 기기가 기록을 보낼 때 최근 세트에서 가져와요)`
+      : "수준 기준 세트가 아직 없어요. 아이 기기가 기록을 한 번 보내면 최근 세트의 단어를 수준 기준으로 삼아요.";
+  }
   panels.daily = (c, d) => {
     const plan = planDefaults(c.plan);
     fillPlanForm(c);
     renderLevelSuggestion(c);
-    const anchor = c.anchor;
-    $("planAnchor").textContent = anchor?.words?.length
-      ? `수준 기준 세트: ${anchor.setName || "(이름 없음)"} · ${anchor.words.length}단어 (아이 기기가 기록을 보낼 때 최근 세트에서 가져와요)`
-      : "수준 기준 세트가 아직 없어요. 아이 기기가 기록을 한 번 보내면 최근 세트의 단어를 수준 기준으로 삼아요.";
+    $("planAnchor").textContent = anchorLine(c, d?.levelAnchor);
     const today = d?.today || mergeToday(null, c.today);
     const words = Array.isArray(today?.words) ? today.words : [];
     const box = $("dailyPreview");
@@ -1435,6 +1448,9 @@
         ),
       );
     $("dailySetBox").classList.toggle("hidden", !(today?.exists && words.length));
+    // 오늘 것이 있으면 같은 버튼이 ‘다시 만들기’(새로 만들어 아이 기기에 다시 보냄)
+    $("makeDailyNow").textContent = today?.exists ? "🔄 오늘 것 다시 만들기" : "오늘 것 지금 만들기";
+    $("makeDailyNow").dataset.remake = today?.exists ? "1" : "";
     $("saveDailyAsSet").disabled = setSending;
   };
   // 오늘의 단어를 세트로 저장해 보내기: 이름 ‘오늘의 단어 M/D’(그 오늘의 단어 날짜). 세트로만 저장하고 오늘의 단어 시험 기록과는 무관하다.
@@ -1510,17 +1526,21 @@
   $("makeDailyNow").onclick = async () => {
     const id = router.current.id;
     if (!id || !childById(id)) return;
+    const remake = $("makeDailyNow").dataset.remake === "1";
+    if (remake && !confirm(`오늘의 단어를 새로 만들어 ${childById(id).name}의 기기에 다시 보낼까요? 지금 것은 사라지고, 이미 풀었다면 완료 표시도 지워져요(시험 기록은 남아요).`)) return;
     $("makeDailyNow").disabled = true;
-    note(id, "planStatus", "info", "오늘의 단어를 만드는 중… (10초쯤 걸려요)");
+    note(id, "planStatus", "info", remake ? "오늘의 단어를 다시 만드는 중… (10초쯤 걸려요)" : "오늘의 단어를 만드는 중… (10초쯤 걸려요)");
     try {
-      const d = await api.makeDaily(id);
+      const d = await api.makeDaily(id, remake);
+      // 2026-12-15 전 Worker 는 remake 를 모르고 있던 것을 그대로 돌려준다
+      if (remake && !d?.remadeAt) throw new Error("서버가 아직 ‘다시 만들기’를 지원하지 않아요. Worker를 다시 배포해 주세요.");
       const words = Array.isArray(d?.words) ? d.words : [];
       const today = { date: d?.date || "", exists: true, words, note: d?.note || "", completed: d?.completed || null };
       store.patch((s) => ({
         details: s.details[id] ? { ...s.details, [id]: { ...s.details[id], today } } : s.details,
         children: s.children.map((c) => (c.id === id ? { ...c, today: { date: today.date, exists: true, count: words.length, completed: today.completed } } : c)),
       }));
-      const text = `오늘의 단어 ${words.length}개가 준비됐어요.` + (d?.note ? " " + d.note : "");
+      const text = (remake ? `오늘의 단어 ${words.length}개를 새로 만들어 보냈어요.` : `오늘의 단어 ${words.length}개가 준비됐어요.`) + (d?.note ? " " + d.note : "");
       note(id, "planStatus", "good", text);
       toast(text, "good");
     } catch (e) {
@@ -1987,6 +2007,6 @@
     });
   }
   refreshParentPush();
-  window.ParentApp = Object.freeze({ store, router, computeStats, suggestLevel, streakFor, api });
+  window.ParentApp = Object.freeze({ store, router, computeStats, suggestLevel, streakFor, anchorLine, api });
   if (window.markVocabAppReady) window.markVocabAppReady();
 })();

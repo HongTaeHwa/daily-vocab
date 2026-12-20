@@ -729,6 +729,7 @@ const { pathToFileURL } = require("url");
   data = await familyCase("/family/" + kid.id, { method: "GET", ...PARENT }, 200);
   assert.deepEqual(data.child.anchor.words, ["authority", "devote", "evident"], "anchor cleaned and deduped");
   assert.equal(data.child.anchor.setName, "중등 DAY05");
+  assert.deepEqual(data.levelAnchor, { source: "device", sets: ["중등 DAY05"], count: 3 }, "without server sets the device anchor is the level anchor");
   assert.deepEqual(data.child.plan, { enabled: false, level: "중2 상위권", dailyCount: 10, hour: 16, timeLimitSec: 0, setsLocked: false, remindHour: null }, "default plan");
   assert.equal(data.today.exists, false);
   await familyCase("/sync", { body: { child: kid, anchor: { words: "nope" } } }, 400, "anchor");
@@ -736,6 +737,7 @@ const { pathToFileURL } = require("url");
   await familyCase("/sync", { body: { child: kid, anchor: { setName: "", words: [] } } }, 200);
   data = await familyCase("/family/" + kid.id, { method: "GET", ...PARENT }, 200);
   assert.equal(data.child.anchor, undefined, "empty anchor clears the stored anchor");
+  assert.deepEqual(data.levelAnchor, { source: "none", sets: [], count: 0 }, "no level anchor at all");
   await familyCase("/sync", { body: { child: kid, anchor: { setName: "중등 DAY05", words: ["authority", "devote", "evident"] } } }, 200);
   await familyCase("/sync", { body: { child: kid } }, 200);
   data = await familyCase("/family/" + kid.id, { method: "GET", ...PARENT }, 200);
@@ -946,6 +948,8 @@ const { pathToFileURL } = require("url");
     "anchor = 20 words from each of the 3 most recent textbook sets: " + anchorSent.join(" "),
   );
   assert(anchorSent.includes("trioaa") && anchorSent.includes("triobc"), "anchor words are spread over the whole set");
+  // 보호자 상세 응답의 levelAnchor = 실제로 쓰는 기준(세트 이름·수, 단어는 없음)
+  assert.deepEqual((await familyCase("/family/" + poolKid.id, { method: "GET", ...PARENT }, 200)).levelAnchor, { source: "sets", sets: ["중등 DAY08", "중등 DAY07", "중등 DAY06"], count: 60 }, "detail carries the level anchor in use");
   assert.equal(data.words.length, 20);
   await familyCase("/family/" + poolKid.id, { method: "DELETE", ...PARENT }, 200);
   // 찾아본 단어와 복습 간격(2026-12-20): 하루 20개 = 복습 최대 5 + 찾아본 단어 최대 5 + 새 단어(절반쯤은 찾아본 단어와 비슷한 단어).
@@ -984,6 +988,39 @@ const { pathToFileURL } = require("url");
   assert.deepEqual(data.words.filter((w) => w.kind === "review").map((w) => w.en), ["fragile", "devote", "mend", "devotion", "stale"], "due words: unanswered and missed first, then words answered once 3 days ago");
   assert.deepEqual([data.words.length, data.words.filter((w) => w.kind === "lookup").length], [20, 0], "no looked-up words left to add");
   await familyCase("/family/" + lookKid.id, { method: "DELETE", ...PARENT }, 200);
+  // 오늘 것 다시 만들기(보호자 코드 + remake): 가족 코드는 있던 것을 그대로 받고, 보호자 코드는 오늘 것을 새로 만들어 바꾼다(날짜는 언제나 오늘)
+  globalThis.fetch = dailyMock;
+  const beforeRemake = await familyCase("/daily/" + kid.id + "?date=" + today, { method: "GET" }, 200);
+  assert.equal(beforeRemake.completed.correct, 4, "today's words were finished before the remake");
+  anthropicCalls.length = 0;
+  data = await familyCase("/daily/" + kid.id, { body: { remake: true } }, 200);
+  assert.deepEqual([anthropicCalls.length, data.createdAt, data.remadeAt], [0, beforeRemake.createdAt, undefined], "the family code cannot remake");
+  await new Promise((r) => setTimeout(r, 5));
+  candidateQueue.push(["meadow", "harbor", "timber", "velvet"]);
+  data = await familyCase("/daily/" + kid.id, { ...PARENT, body: { remake: true, date: tomorrow } }, 200);
+  assert.equal(anthropicCalls.length, 1, "remake calls Claude again");
+  assert.deepEqual([data.date, data.words.length, data.completed, data.remadeAt === data.createdAt, data.createdAt > beforeRemake.createdAt], [today, 5, undefined, true, true], "today's words replaced: " + JSON.stringify(data.words.map((w) => w.en)));
+  assert(data.words.some((w) => w.en === "meadow" && w.kind === "new") && !data.words.some((w) => w.en === "verdict"), "new words in the remade quiz");
+  const remade = data;
+  // 다시 만들기 전에 끝낸 기록이 늦게(다시) 올라와도 새것의 완료로 치지 않는다. 그 뒤에 끝낸 기록은 친다.
+  await familyCase("/sync", { body: { child: kid, records: [rec("k2", k2At, { total: 5, correct: 4, daily: today, missed: [{ en: "plead", ko: "plead의 뜻" }] })] } }, 200);
+  data = await familyCase("/daily/" + kid.id + "?date=" + today, { method: "GET" }, 200);
+  assert.equal(data.completed, undefined, "a record finished before the remake does not complete the new quiz");
+  await new Promise((r) => setTimeout(r, 5));
+  const k9At = new Date().toISOString();
+  await familyCase("/sync", { body: { child: kid, records: [rec("k9", k9At, { total: 5, correct: 5, daily: today, missed: [] })] } }, 200);
+  data = await familyCase("/daily/" + kid.id + "?date=" + today, { method: "GET" }, 200);
+  assert.deepEqual(data.completed, { recordId: "k9", correct: 5, total: 5, completedAt: k9At }, "a record finished after the remake completes it");
+  // 다시 만들다 실패하면 있던 것이 그대로 남는다
+  globalThis.fetch = async () => timeoutError();
+  await familyCase("/daily/" + kid.id, { ...PARENT, body: { remake: true } }, 504, "upstream_timeout");
+  data = await familyCase("/daily/" + kid.id + "?date=" + today, { method: "GET" }, 200);
+  assert.deepEqual([data.createdAt, data.words.length, data.completed.recordId], [remade.createdAt, 5, "k9"], "a failed remake keeps the current quiz");
+  // 보호자 코드라도 remake 가 없으면 있던 것 그대로
+  globalThis.fetch = dailyMock;
+  anthropicCalls.length = 0;
+  data = await familyCase("/daily/" + kid.id, { ...PARENT, body: {} }, 200);
+  assert.deepEqual([anthropicCalls.length, data.createdAt], [0, remade.createdAt], "make-now without remake returns the existing quiz");
   // 크론: 계획 시각(16시 KST)이 지나면 1회 생성, 다시 돌려도 중복 없음, 시각 전이면 생성 안 함, 계획 꺼진 아이는 건너뜀
   globalThis.fetch = dailyMock;
   anthropicCalls.length = 0;

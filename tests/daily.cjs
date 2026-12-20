@@ -31,7 +31,7 @@ const { createFakeWorker } = require("./lib/fake-family-worker.cjs");
     return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
   };
   // 가짜 가족 Worker(tests/lib/fake-family-worker.cjs): 옛 Worker처럼 /sets 는 404 not_found(예제 세트 유지), 오늘의 단어는 계획을 켜면 복습 최대 3개 + 새 단어로 만든다.
-  const { children, paths, seedChild } = await createFakeWorker(page, { server: SERVER, familyCode: FAMILY_CODE, parentCode: PARENT_CODE, setSync: false });
+  const { children, paths, seedChild, dailies } = await createFakeWorker(page, { server: SERVER, familyCode: FAMILY_CODE, parentCode: PARENT_CODE, setSync: false });
   seedChild(HANEUL, "하늘", HANEUL_CODE);
   const openFamilySettings = () => page.evaluate(() => { document.getElementById("familySettings").open = true; });
   const statusHas = (id, text) => page.evaluate(([i, t]) => document.getElementById(i).textContent.includes(t), [id, text]);
@@ -105,6 +105,25 @@ const { createFakeWorker } = require("./lib/fake-family-worker.cjs");
   assert((await page.textContent("#dailyTitle")).includes("✅"), "completion kept after reload");
   await new Promise((r) => setTimeout(r, 400));
   assert(paths("/daily/" + childId, "POST").length === 1, "no regeneration after reload");
+  // 보호자가 ‘오늘 것 다시 만들기’로 바꿨다: 끝낸 기기도 10분 뒤 다시 확인해 새 단어를 받고 ✅ 가 풀린다(10분 안에는 묻지 않는다)
+  const dailyKeyToday = [...dailies.keys()].find((k) => k.startsWith(childId + ":"));
+  const finished = dailies.get(dailyKeyToday);
+  dailies.set(dailyKeyToday, { ...finished, words: finished.words.map((w) => ({ ...w, en: "re" + w.en })), remadeAt: new Date().toISOString(), completed: undefined });
+  const dailyGets = paths("/daily/" + childId, "GET").length;
+  await page.reload();
+  await waitFor(() => page.isVisible("#dailyCard"), "card after reload (remade on the server)");
+  await new Promise((r) => setTimeout(r, 400));
+  assert(paths("/daily/" + childId, "GET").length === dailyGets && (await page.textContent("#dailyTitle")).includes("✅"), "no re-check within 10 minutes");
+  await page.evaluate(() => {
+    const d = JSON.parse(localStorage.getItem("daily_vocab_daily_v1"));
+    d.lastCheckedAt = new Date(Date.now() - 11 * 60000).toISOString();
+    localStorage.setItem("daily_vocab_daily_v1", JSON.stringify(d));
+  });
+  await page.reload();
+  await waitFor(() => page.evaluate(() => document.getElementById("dailyTitle").textContent.includes("📬")), "remade words replace the finished ones");
+  const remadeLocal = await page.evaluate(() => JSON.parse(localStorage.getItem("daily_vocab_daily_v1")));
+  assert(remadeLocal.words.length === 10 && remadeLocal.words.every((w) => w.en.startsWith("re")) && !remadeLocal.result, "new words stored without the old result: " + JSON.stringify(remadeLocal.result));
+  assert(paths("/daily/" + childId, "POST").length === 1, "the device never regenerates by itself");
 
   // 문제당 제한 시간: 아이 기기는 앱을 열 때 설정을 받아 두고, 시간이 지나면 그 문제를 모름 처리한다(앱 밖에 있어도 시간은 흐른다)
   children.get(childId).plan.timeLimitSec = 10; // 보호자가 보호자 앱에서 정했다

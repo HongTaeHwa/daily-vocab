@@ -579,7 +579,8 @@ export class FamilyStore {
     if (daily && method === "GET") return this.getDaily(daily[1], url.searchParams.get("date"));
     if (daily && method === "POST") {
       const body = await readBody();
-      return this.generateDaily(daily[1], body?.date, body?.origin === "parent" ? "parent" : "child");
+      const origin = body?.origin === "parent" ? "parent" : "child";
+      return this.generateDaily(daily[1], body?.date, origin, origin === "parent" && body?.remake === true); // 다시 만들기는 보호자 코드만
     }
     const match = FAMILY_PATH.exec(url.pathname);
     if (match && method === "GET") return match[1] ? this.child(match[1], url.searchParams) : this.summary(url.searchParams);
@@ -688,6 +689,7 @@ export class FamilyStore {
     const key = this.dailyKey(childId, r.daily);
     const d = await this.storage.get(key);
     if (!d) return;
+    if (d.remadeAt && r.completedAt < d.remadeAt) return; // 다시 만들기 전의 것을 푼 기록(늦게 올라온 것 포함)
     if (d.completed && d.completed.completedAt >= r.completedAt) return;
     await this.storage.put(key, { ...d, completed: { recordId: r.id, correct: r.correct, total: r.total, completedAt: r.completedAt } });
   }
@@ -750,7 +752,13 @@ export class FamilyStore {
       questions,
       today: { date: today, exists: Boolean(daily), words: daily?.words || [], note: daily?.note || "", completed: daily?.completed || null },
       exam: await this.examOf(childId), // 보호자가 보낸 종합 시험(없으면 null)
+      levelAnchor: await this.levelAnchorView(c), // 오늘의 단어가 실제로 쓰는 수준 기준(보호자 앱 ‘수준 기준’ 줄)
     });
+  }
+  // 보호자 앱에 보여 줄 수준 기준 요약(단어는 빼고 세트 이름과 수만): source "sets"(서버의 교재 세트) | "device"(아이 기기가 보낸 앵커) | "none"
+  async levelAnchorView(child) {
+    const a = await this.levelAnchor(child);
+    return { source: a.source, sets: a.sets, count: a.words.length };
   }
   async remove(childId) {
     const c = await this.storage.get("child:" + childId);
@@ -1046,22 +1054,24 @@ export class FamilyStore {
     return json(404, { error: "no_daily", message: "오늘의 단어가 아직 없어요." });
   }
   // origin: "child"(아이 기기가 앱을 열어 스스로 만듦 → 알림 없음) | "parent"(보호자의 ‘지금 만들기’ → 아이 기기에 📬 알림)
-  async generateDaily(childId, dateParam, origin = "child") {
+  // remake(보호자의 ‘오늘 것 다시 만들기’, 2026-12-15): 오늘 것이 있어도 새로 만들어 바꾼다(날짜는 언제나 오늘, 완료 표시는 지워지고 기록은 남는다).
+  // 새로 만들다 실패하면 있던 것이 그대로 남는다. 바꾼 것에는 remadeAt 이 붙는다(아이 기기는 단어가 달라진 것을 보고 새것으로 바꾼다).
+  async generateDaily(childId, dateParam, origin = "child", remake = false) {
     const c = await this.storage.get("child:" + childId);
     if (!c) return json(404, { error: "unknown_child", message: "그 아이의 기록이 없습니다." });
-    const date = DATE_PATTERN.test(dateParam || "") ? dateParam : kstNow().date;
+    const date = !remake && DATE_PATTERN.test(dateParam || "") ? dateParam : kstNow().date;
     const existing = await this.storage.get(this.dailyKey(childId, date));
-    if (existing) return json(200, existing);
+    if (existing && !remake) return json(200, existing);
     const plan = this.planOf(c);
     if (!plan.enabled) return json(409, { error: "plan_disabled", message: "보호자가 아직 오늘의 단어를 켜지 않았어요." });
-    const outcome = await this.ensureDaily(c, plan, date, origin);
+    const outcome = await this.ensureDaily(c, plan, date, origin, Boolean(existing));
     if (outcome.failure) return json(outcome.failure.status, outcome.failure.body);
     return json(200, outcome.daily);
   }
   // 같은 날짜의 생성이 겹치면 한 번만 만든다(알림 여부는 먼저 시작한 쪽의 origin 을 따른다).
-  ensureDaily(child, plan, date, origin = "child") {
+  ensureDaily(child, plan, date, origin = "child", remade = false) {
     const key = this.dailyKey(child.id, date);
-    if (!this.generating.has(key)) this.generating.set(key, this.buildDaily(child, plan, date, origin).finally(() => this.generating.delete(key)));
+    if (!this.generating.has(key)) this.generating.set(key, this.buildDaily(child, plan, date, origin, remade).finally(() => this.generating.delete(key)));
     return this.generating.get(key);
   }
   // 크론(매시): 계획이 켜져 있고 시각이 지났는데 그날 것이 없는 아이에게 만들고(📬 도착 알림), 공부 리마인더·저녁 요약 알림을 보낸다.
@@ -1233,7 +1243,7 @@ export class FamilyStore {
   // 다시 요청(2·3회차)하다 실패(시간 초과·거부 등)하면, 앞 회차에서 얻은 새 단어가 있으면 그것과 복습으로 만든다.
   // 새 단어를 하나도 얻지 못한 채 실패하면 저장하지 않는다(아이 기기는 다음에 다시 열 때, 크론은 다음 시간에 다시 만든다).
   // origin 이 크론·보호자면 만든 뒤 아이 기기에 📬 도착 알림을 보낸다(아이 기기가 스스로 만든 때는 이미 앱을 보고 있으니 보내지 않는다. 알림은 응답 뒤에).
-  async buildDaily(child, plan, date, origin = "child") {
+  async buildDaily(child, plan, date, origin = "child", remade = false) {
     const childId = child.id;
     const prefix = this.recordPrefix(childId);
     const dayStart = Date.parse(date + "T00:00:00+09:00");
@@ -1278,7 +1288,7 @@ export class FamilyStore {
     const hints = [...unserved, ...lookups.filter((w) => (served.words[w.en.toLowerCase()] || "") >= hintFrom)].slice(0, DAILY_HINT_MAX).map((w) => w.en);
     const hintOf = new Map(hints.map((w) => [w.toLowerCase(), w]));
     const relatedTo = new Map(); // 새 단어(소문자) → 그 단어가 나온 찾아본 단어
-    const anchor = await this.levelAnchor(child);
+    const anchor = (await this.levelAnchor(child)).words;
     const anchorSet = new Set(anchor.map((w) => w.toLowerCase()));
     const avoid = recentServed.slice(0, DAILY_EXCLUDE_MAX).map(([w]) => w);
     const need = Math.max(1, plan.dailyCount - review.length - picks.length);
@@ -1354,6 +1364,7 @@ export class FamilyStore {
       ...fresh.map((w) => ({ en: w.en, ko: w.ko, ipa: w.ipa, aliases: w.aliases, kind: "new", ...(relatedTo.has(w.en.toLowerCase()) ? { from: relatedTo.get(w.en.toLowerCase()) } : {}) })),
     ].map((w, i) => ({ id: i + 1, ...w }));
     const daily = { childId, date, level: plan.level, model, createdAt: new Date().toISOString(), words, note: notes.join(" ") };
+    if (remade) daily.remadeAt = daily.createdAt; // 있던 것을 바꿨다(그 전에 끝낸 기록은 이것의 완료로 치지 않는다 — markDaily)
     // 다시 낸 옛 단어도 오늘 날짜로 바꿔 둔다(내일 같은 단어로 또 채우지 않게)
     for (const w of [...fresh, ...old, ...picks]) served.words[w.en.toLowerCase()] = date;
     const entries = Object.entries(served.words);
@@ -1407,7 +1418,7 @@ export class FamilyStore {
     }
     return out;
   }
-  // 수준 기준 단어(최대 60개). 서버에 아이의 세트가 있으면 최근에 고친 교재 세트 3개에서 고르게 뽑는다(찾아본 단어·복습·오늘의 단어 세트 제외).
+  // 수준 기준 { source, sets: [세트 이름], words(최대 60개) }. 서버에 아이의 세트가 있으면 최근에 고친 교재 세트 3개에서 고르게 뽑는다(찾아본 단어·복습·오늘의 단어 세트 제외).
   // 예전에는 아이 기기가 보낸 ‘가장 최근에 고친 세트 하나’(child.anchor)만 써서, 단어를 찾아볼 때마다 갱신되는 ‘찾아본 단어’가 기준이 되거나 한 세트의 주제에 몰렸다.
   // 서버에 쓸 세트가 없으면(세트 동기화 전 앱 등) 전처럼 child.anchor 를 쓴다.
   async levelAnchor(child) {
@@ -1415,12 +1426,13 @@ export class FamilyStore {
       .filter((s) => !s.deletedAt && s.id !== ANCHOR_SKIP_ID && !ANCHOR_SKIP_NAME.test(String(s.name || "")) && Array.isArray(s.words) && s.words.length)
       .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
       .slice(0, ANCHOR_SETS)
-      .map((s) => [...new Set(s.words.map((w) => clean(w?.en)).filter((w) => WORD_PATTERN.test(w)))]);
+      .map((s) => ({ name: clean(s.name).slice(0, 120), words: [...new Set(s.words.map((w) => clean(w?.en)).filter((w) => WORD_PATTERN.test(w)))] }))
+      .filter((s) => s.words.length);
     const out = [];
     const has = new Set();
     // 세트마다 돌아가며 하나씩(세트 안에서는 고르게 건너뛰며) 60개까지
     const share = Math.ceil(MAX_ANCHOR_WORDS / Math.max(1, sets.length));
-    for (const words of sets) {
+    for (const { words } of sets) {
       const step = Math.max(1, words.length / share);
       for (let i = 0; i < words.length && Math.floor(i * step) < words.length; i++) {
         const w = words[Math.floor(i * step)];
@@ -1430,8 +1442,9 @@ export class FamilyStore {
         out.push(w);
       }
     }
-    if (out.length) return out;
-    return Array.isArray(child.anchor?.words) ? child.anchor.words : [];
+    if (out.length) return { source: "sets", sets: sets.map((s) => s.name), words: out };
+    const words = Array.isArray(child.anchor?.words) ? child.anchor.words : [];
+    return words.length ? { source: "device", sets: [clean(child.anchor.setName)], words } : { source: "none", sets: [], words: [] };
   }
   // 가장 오래전에 낸 단어부터 limit 개를 뜻·발음과 함께 돌려준다(그 단어를 냈던 날의 오늘의 단어에서 찾는다. 못 찾은 단어는 건너뜀).
   async servedWords(childId, served, limit, taken, today, known = new Set()) {
