@@ -252,7 +252,7 @@ For each headword entry output:
 - english: the headword exactly as printed, without part-of-speech tags, symbols, or pronunciation.
 - ipa: the pronunciation printed inside the square brackets, without the brackets. When the page prints none: an empty string for an entry whose meaning is printed (never invent one), or the standard American English IPA for an entry whose meaning you generated.
 - korean: the Korean meanings only, joined with " · " (for example "(법 등을) 수정하다 · 개정하다" or "완화하다 · 안심시키다"). Drop sense numbers, part-of-speech tags, and English synonyms. Keep a short parenthetical context when the page prints one. When the page prints a meaning, use only the printed meaning and do not add meanings of your own. When the page prints no Korean meaning for the entry, give its 1 to 3 most common meanings in the form Korean vocabulary workbooks use (verbs ending in 다, nouns as bare nouns, adjectives such as "행복한"), most common first, for example "run" → "달리다 · 운영하다".
-- aliases: 2 to 10 short Korean answers that should count as correct for this word: each meaning without its parenthetical context (for example "수정하다", "개정하다") plus natural stem forms without 다/하다/시키다 endings (for example "수정", "개정", "완화", "안심"). No duplicates, no English.
+- aliases: 1 to 10 short Korean answers that should count as correct for this word: each meaning without its parenthetical context (for example "수정하다", "개정하다") plus common synonyms in the same sense. Keep the part of speech of the meaning: for a verb or adjective meaning never list the bare noun ("수정" is wrong for "수정하다", "행복" is wrong for "행복한"), and for a noun meaning never list a 하다 verb. No duplicates, no English.
 - generated: true only when the page prints no Korean meaning for this entry and you supplied korean yourself; false when the meaning is printed on the page.
 Rules:
 - Include only headword entries. Skip derived words (⊕ lines), synonyms (⊜), example sentences and their translations, phrases, page headers and footers, page numbers, QR codes, and exercise or review pages.
@@ -292,7 +292,7 @@ const DEFINE_SYSTEM = `You are a learner's English-Korean dictionary for Korean 
 - english: the item exactly as given.
 - korean: its 1 to 3 most common meanings, in the form Korean vocabulary workbooks print them (verbs ending in 다, nouns as bare nouns, adjectives such as "행복한"), joined with " · ", most common first. For example "amend" → "수정하다 · 개정하다", "authority" → "권위 · 권한". When a word is commonly used as more than one part of speech, include the most common meaning of each, for example "run" → "달리다 · 운영하다 · 달리기". Add a short parenthetical context only when the meaning is unclear without it, such as "(법 등을) 개정하다".
 - ipa: the American English pronunciation in IPA without brackets, such as "əˈmend". Empty for phrases of more than two words.
-- aliases: 2 to 10 short Korean answers that should count as correct: each meaning without its parenthetical context, plus natural stem forms without 다/하다/시키다 endings (for example "수정", "개정"). No duplicates, no English.
+- aliases: 1 to 10 short Korean answers that should count as correct: each meaning without its parenthetical context, plus common synonyms in the same sense. Keep the part of speech of the meaning: for a verb or adjective meaning never list the bare noun ("수정" is wrong for "수정하다", "행복" is wrong for "행복한"), and for a noun meaning never list a 하다 verb. No duplicates, no English.
 Rules:
 - Do not correct spelling. If an item is misspelled, is not an English word, or you do not know it, leave its korean empty and mention it in note.
 - Output every item exactly once, in the given order.
@@ -329,7 +329,7 @@ const LOOKUP_SYSTEM = `You are a learner's English-Korean dictionary for Korean 
 - pos: the main part of speech in the style of Korean workbooks (명사, 동사, 형용사, 부사, 전치사, 접속사, 숙어 등), or an empty string.
 - korean: its 1 to 3 most common meanings in the form Korean vocabulary workbooks print them (verbs ending in 다, nouns as bare nouns, adjectives such as "행복한"), joined with " · ", most common first.
 - ipa: the American English pronunciation in IPA without brackets.
-- aliases: 2 to 10 short Korean answers that should count as correct in a quiz: each meaning without its parenthetical context plus natural stem forms without 다/하다/시키다 endings. No duplicates, no English.
+- aliases: 1 to 10 short Korean answers that should count as correct in a quiz: each meaning without its parenthetical context plus common synonyms in the same sense. Keep the part of speech of the meaning: for a verb or adjective meaning never list the bare noun ("수정" is wrong for "수정하다", "행복" is wrong for "행복한"), and for a noun meaning never list a 하다 verb. No duplicates, no English.
 - examples: 2 or 3 short, natural example sentences that a middle-school student can read (under 12 words each), the most common sense first, each with a natural Korean translation.
 - similar: up to 4 English synonyms or closely related words the student may also meet (an empty array if none).
 - note: one short Korean sentence about anything the student should know (a very different second meaning, an informal word, a common confusion), or an empty string.
@@ -396,12 +396,14 @@ function pickTutorModel(env) {
 }
 
 // 2차 채점(/grade): 앱이 책의 뜻·허용 답안과 글자 그대로 맞지 않는 답만 보내면, ‘같은 뜻인가’를 판정한다.
-// 동의어·조사/어미 차이·합성어(몸무게↔무게)·한 글자 오타는 인정하고, 다른 뜻·교재에 없는 다른 의미·막연한 답·여러 뜻 나열은 거절한다.
+// 동의어·조사/활용 차이·합성어(몸무게↔무게)·한 글자 오타는 인정하고, 다른 뜻·품사가 다른 답(선언하다 ↔ 선언)·교재에 없는 다른 의미·막연한 답·여러 뜻 나열은 거절한다.
 const GRADE_SYSTEM = `You grade one answer in a Korean student's English vocabulary quiz. The user gives the English word, the meaning(s) printed in the student's textbook, the answers already accepted as correct, and the student's answer (typed or transcribed from speech).
-Decide whether the student's answer shows that they know the word in the textbook sense.
-Accept when the answer has the same meaning as a textbook meaning or an accepted answer: a synonym or near-synonym in that sense, the same word with a different particle, ending or spacing (…을 제출하다 vs 제출하다, 수정 vs 수정하다), a natural compound or narrower everyday form (몸무게 for 무게), a dictionary form vs a stem, or an obvious one-character typo or speech-recognition slip of the same word.
-Reject when the answer means something else, is a different sense of the English word that the textbook does not list, is too vague or general to show knowledge of this word, is in English, is empty or meaningless, or lists several unrelated meanings as guesses.
-Output JSON: accept (true or false) and reason: one short Korean phrase under 30 characters that the student can read, such as "무게와 같은 뜻" or "다른 뜻이에요".`;
+Decide whether the student's answer shows that they know the word in the textbook sense and as the right part of speech.
+Accept when the answer has the same meaning as a textbook meaning or an accepted answer: a synonym or near-synonym in that sense, the same word with a different particle, spacing or inflection of the same part of speech (…을 제출하다 vs 제출하다, 선언한다 or 선언해 vs 선언하다, 중요하다 vs 중요한), a natural compound or narrower everyday form (몸무게 for 무게), or an obvious one-character typo or speech-recognition slip of the same word.
+The part of speech must match a textbook meaning. If the textbook meanings are all verbs, a noun is wrong even when the idea is the same (선언, 선포 or 발표 for 선언하다); if they are all adjectives, a noun is wrong (행복 for 행복한); if they are all nouns, a verb is wrong (기부하다 for donation 기부). When the textbook lists meanings of several parts of speech, any of those parts of speech is fine. Judge this by the textbook meanings, not by the accepted answers.
+One exception: some textbooks print a bare noun for an English word that is itself a verb or an adjective (declare: 선언, scarce: 부족). Then accept both that noun and the form that fits the English word (선언하다 for declare, 부족한 for scarce).
+Reject when the part of speech is wrong, when the answer means something else, is a different sense of the English word that the textbook does not list, is too vague or general to show knowledge of this word, is in English, is empty or meaningless, or lists several unrelated meanings as guesses.
+Output JSON: accept (true or false) and reason: one short Korean phrase under 30 characters that the student can read, such as "무게와 같은 뜻" or "다른 뜻이에요". When only the part of speech is wrong, name the part of speech of the textbook meaning, not of the student's answer: "동사로 써야 해요" when the textbook has 선언하다 and the student wrote 선포.`;
 const GRADE_SCHEMA = {
   type: "object",
   properties: { accept: { type: "boolean" }, reason: { type: "string" } },
@@ -424,7 +426,7 @@ For every item, review words first and exactly as given, then the new words, out
 - english: the word.
 - korean: its 1 to 3 most common meanings, in the form Korean vocabulary workbooks print them (verbs ending in 다, nouns as bare nouns, adjectives such as "행복한"), joined with " · ", most common first.
 - ipa: the American English pronunciation in IPA without brackets.
-- aliases: 2 to 10 short Korean answers that should count as correct: each meaning without its parenthetical context, plus natural stem forms without 다/하다/시키다 endings. No duplicates, no English.
+- aliases: 1 to 10 short Korean answers that should count as correct: each meaning without its parenthetical context, plus common synonyms in the same sense. Keep the part of speech of the meaning: for a verb or adjective meaning never list the bare noun ("수정" is wrong for "수정하다", "행복" is wrong for "행복한"), and for a noun meaning never list a 하다 verb. No duplicates, no English.
 - related: the looked-up word a new word is related to, or an empty string.
 - note: one short Korean sentence about anything you could not do, or an empty string.`;
 
