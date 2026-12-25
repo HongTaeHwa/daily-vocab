@@ -11,7 +11,7 @@ const { pathToFileURL } = require("url");
   const env = {
     ANTHROPIC_API_KEY: "sk-ant-test",
     APP_PASSCODE: "family-1234",
-    CLAUDE_MODEL: "claude-opus-5-5",
+    CLAUDE_MODEL: "claude-opus-5-6",
     ALLOWED_ORIGINS: "https://hongtaehwa.github.io",
   };
   const okWords = {
@@ -84,13 +84,13 @@ const { pathToFileURL } = require("url");
   res = await worker.fetch(req("/ping", { body: {} }), env);
   assert.equal(res.status, 200);
   let data = await res.json();
-  assert.deepEqual(data, { ok: true, model: "claude-opus-5-5" });
+  assert.deepEqual(data, { ok: true, model: "claude-opus-5-6" });
   assert.equal(calls[0].url, "https://api.anthropic.com/v1/messages");
   assert.equal(calls[0].headers["x-api-key"], "sk-ant-test");
   assert.equal(calls[0].headers["anthropic-version"], "2023-06-01");
   assert.equal(calls[0].headers["anthropic-beta"], "server-side-fallback-2026-07-01");
   assert.equal(calls[0].body.fallbacks, "default");
-  assert.equal(calls[0].body.model, "claude-opus-5-5");
+  assert.equal(calls[0].body.model, "claude-opus-5-6");
   assert(!JSON.stringify(calls[0].headers).includes("family-1234"), "passcode never forwarded");
 
   // trailing slash path, rate limiter binding
@@ -111,7 +111,10 @@ const { pathToFileURL } = require("url");
   assert.equal(calls[0].headers["anthropic-beta"], undefined);
   calls.length = 0;
   await worker.fetch(req("/ping", { body: {} }), { ...env, CLAUDE_MODEL: "not-a-model" });
-  assert.equal(calls[0].body.model, "claude-opus-5-5", "unknown model falls back to default");
+  assert.equal(calls[0].body.model, "claude-opus-5-6", "unknown model falls back to default");
+  calls.length = 0;
+  await worker.fetch(req("/ping", { body: {} }), { ...env, CLAUDE_MODEL: "claude-opus-5-5" });
+  assert.equal(calls[0].body.model, "claude-opus-5-5", "the previous Opus stays available for a rollback");
 
   // recognize validation
   res = await worker.fetch(req("/recognize", { body: { image: "" } }), env);
@@ -133,7 +136,7 @@ const { pathToFileURL } = require("url");
     { number: 0, en: "devote", ko: "바치다", ipa: "dɪˈvoʊt", aliases: ["바치다", "바치"], generated: true },
   ]);
   assert.equal(data.note, "");
-  assert.equal(data.model, "claude-opus-5-5");
+  assert.equal(data.model, "claude-opus-5-6");
   assert.deepEqual(data.usage, { input: 10, output: 5 });
   const sent = calls[0].body;
   assert.equal(sent.messages[0].content[0].type, "image");
@@ -196,7 +199,7 @@ const { pathToFileURL } = require("url");
     { en: "give up", ko: "포기하다", ipa: "", aliases: ["포기하다", "포기"] },
   ]);
   assert.equal(data.note, "zzz는 영어 단어가 아닙니다.");
-  assert.equal(data.model, "claude-opus-5-5");
+  assert.equal(data.model, "claude-opus-5-6");
   assert.deepEqual(data.usage, { input: 3, output: 4 });
   assert.equal(calls.length, 1, "one upstream call per define request");
   const defineSent = calls[0].body;
@@ -418,8 +421,8 @@ const { pathToFileURL } = require("url");
   assert(tutorSent.system.includes("tutor") && tutorSent.output_config.format.schema.required.includes("answer") && tutorSent.output_config.effort === "medium", "tutor schema/effort");
   await worker.fetch(req("/tutor", { body: { image: "aGVsbG8=", kind: "weird" } }), env);
   assert(calls[1].body.messages[0].content[1].text.includes("단계별로 설명") && (await (await worker.fetch(req("/tutor", { body: { image: "aGVsbG8=", kind: "weird" } }), env)).json()).kind === "explain", "unknown kind falls back to explain");
-  await worker.fetch(req("/tutor", { body: { image: "aGVsbG8=", kind: "translate" } }), { ...env, TUTOR_MODEL: "claude-opus-5-5" });
-  assert.equal(calls[calls.length - 1].body.model, "claude-opus-5-5", "TUTOR_MODEL overrides");
+  await worker.fetch(req("/tutor", { body: { image: "aGVsbG8=", kind: "translate" } }), { ...env, TUTOR_MODEL: "claude-opus-5-6" });
+  assert.equal(calls[calls.length - 1].body.model, "claude-opus-5-6", "TUTOR_MODEL overrides");
   upstream = okResponse;
 
   // fallbacks unsupported (400) → retried without
@@ -480,6 +483,9 @@ const { pathToFileURL } = require("url");
   await recognizeCase({ stop_reason: "refusal", content: [] }, 422, "거부");
   await recognizeCase({ stop_reason: "max_tokens", content: [{ type: "text", text: "{" }] }, 422, "잘렸");
   await recognizeCase({ stop_reason: "end_turn", content: [{ type: "text", text: "not json" }] }, 502, "해석");
+  // Opus 5.6: 스키마에 맞지 않은 답은 JSON 으로 읽혀도 버린다
+  await recognizeCase({ stop_reason: "schema_enforcement_failed", content: [] }, 502, "다시 시도");
+  await recognizeCase({ stop_reason: "schema_enforcement_failed", content: [{ type: "text", text: JSON.stringify({ words: [{ number: 1, english: "apple", korean: "사과", ipa: "", aliases: [], generated: false }], note: "" }) }] }, 502, "제대로 정리하지 못했습니다");
   await recognizeCase(
     { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ words: [], note: "사진이 흐립니다" }) }] },
     422,
@@ -507,7 +513,7 @@ const { pathToFileURL } = require("url");
   };
   res = await worker.fetch(req("/ping", { body: {} }), { ...env, RELAY });
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { ok: true, model: "claude-opus-5-5" });
+  assert.deepEqual(await res.json(), { ok: true, model: "claude-opus-5-6" });
   assert.equal(relayCalls.length, 1, "relay used once");
   assert.equal(relayCalls[0].opts.locationHint, "wnam", "relay pinned to North America");
   assert.equal(seen.length, 1, "one upstream call via relay");
@@ -515,7 +521,7 @@ const { pathToFileURL } = require("url");
   assert.equal(seen[0].headers["x-api-key"], "sk-ant-test", "relay forwards the key header");
   assert.equal(seen[0].headers["anthropic-beta"], "server-side-fallback-2026-07-01");
   assert.equal(seen[0].headers["x-app-passcode"], undefined, "relay never forwards the passcode");
-  assert.equal(seen[0].body.model, "claude-opus-5-5");
+  assert.equal(seen[0].body.model, "claude-opus-5-6");
   // relay failure falls back to a direct call
   seen.length = 0;
   res = await worker.fetch(req("/ping", { body: {} }), { ...env, RELAY: { idFromName: () => "x", get: () => ({ fetch: async () => { throw new Error("relay down"); } }) } });

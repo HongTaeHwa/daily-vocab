@@ -40,7 +40,7 @@ const { chromium } = require("playwright");
     if (mode === "busy") return reply(route, 503, { error: "upstream", message: "AI 서버가 혼잡합니다. 잠시 후 다시 시도해 주세요." });
     if (mode === "notfound") return reply(route, 404, { error: "not_found", message: "지원하지 않는 요청입니다." });
     if (mode === "slow") await new Promise((r) => setTimeout(r, 1500));
-    if (url.pathname === "/ping") return reply(route, 200, { ok: true, model: "claude-opus-5-5" });
+    if (url.pathname === "/ping") return reply(route, 200, { ok: true, model: "claude-opus-5-6" });
     if (url.pathname === "/tutor") {
       // 문제 물어보기 가짜 응답
       return reply(route, 200, {
@@ -71,7 +71,7 @@ const { chromium } = require("playwright");
         cat: { ko: "고양이", ipa: "kæt", aliases: ["고양이"] },
       };
       const words = (body.words || []).filter((w) => dict[w.toLowerCase()]).map((w) => ({ en: w, ...dict[w.toLowerCase()] }));
-      return reply(route, 200, { words, note: "zzz는 영어 단어가 아닙니다.", model: "claude-opus-5-5", usage: { input: 1, output: 1 } });
+      return reply(route, 200, { words, note: "zzz는 영어 단어가 아닙니다.", model: "claude-opus-5-6", usage: { input: 1, output: 1 } });
     }
     const imageCount = requests.filter((r) => r.path === "/recognize").length;
     const words =
@@ -84,7 +84,7 @@ const { chromium } = require("playwright");
             { number: 0, en: "indicate", ko: "나타내다", aliases: ["나타내"], generated: true },
             { number: 122, en: "function", ko: "기능", aliases: [] },
           ];
-    return reply(route, 200, { words, note: "", model: "claude-opus-5-5", usage: { input: 1, output: 1 } });
+    return reply(route, 200, { words, note: "", model: "claude-opus-5-6", usage: { input: 1, output: 1 } });
   });
   const url = process.env.APP_URL || "http://127.0.0.1:8000/daily-vocab/";
   await page.goto(url);
