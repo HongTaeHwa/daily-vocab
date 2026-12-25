@@ -12,6 +12,12 @@ const { chromium } = require("playwright");
   });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  // 발음 듣기(🔊)가 읽으라고 넘긴 글자를 적어 둔다(헤드리스 브라우저에는 소리가 없다).
+  await page.addInitScript(() => {
+    window.__spoken = [];
+    const fake = { speak: (u) => window.__spoken.push({ text: u.text, lang: u.lang }), cancel() {}, getVoices: () => [] };
+    Object.defineProperty(window, "speechSynthesis", { value: fake, configurable: true });
+  });
   await page.goto(process.env.APP_URL || "http://127.0.0.1:8000/daily-vocab/");
   await page.waitForTimeout(500);
   const assert = (v, m) => {
@@ -29,8 +35,24 @@ const { chromium } = require("playwright");
   for (const mode of ["read_meaning", "en_ko", "ko_en"]) {
     await page.click(`[data-mode="${mode}"]`);
     await page.click("#start");
+    // 단어 옆 🔊: 영어 단어가 보이는 방식은 처음부터, 한글 → 영어는 영어 단어가 답이라 정답을 본 뒤에만 보인다
+    const heard = async () => (await page.evaluate(() => window.__spoken.splice(0))).map((x) => x.text + "/" + x.lang).join();
+    const en = await page.evaluate(() => question.w.en);
+    assert((await page.locator("#hear").count()) === 0 && (await page.isVisible("#hearWord")) === (mode !== "ko_en"), "hear button next to the word before answering: " + mode);
+    if (mode !== "ko_en") {
+      assert((await page.textContent("#promptWord")) === en, "english word shown: " + mode);
+      await page.focus("#answerInput");
+      await page.click("#hearWord");
+      assert((await heard()) === en + "/en-US", "hear button reads the shown word: " + mode);
+      assert((await page.evaluate(() => document.activeElement.id)) === "answerInput", "hearing keeps the answer field focused: " + mode);
+      assert(await page.$eval("#hearWord", (b) => b.classList.contains("speaking")), "hear button shows it is reading: " + mode);
+    }
     await page.click("#unknown");
+    assert(await page.isVisible("#hearWord"), "hear button once the answer is shown: " + mode);
+    await page.click("#hearWord");
+    assert((await heard()) === en + "/en-US", "hear button reads the answer word: " + mode);
     await page.click("#next");
+    assert(!(await page.$eval("#hearWord", (b) => b.classList.contains("speaking"))) && (await page.isVisible("#hearWord")) === (mode !== "ko_en"), "hear button resets on the next word: " + mode);
     assert(
       (await page.evaluate(() => position)) === 1,
       "mode progression " + mode,

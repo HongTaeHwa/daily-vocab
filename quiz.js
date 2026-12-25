@@ -3,6 +3,8 @@
 // 세트 편집기는 editor.js, 세트 저장·사진 인식 요청·백업·보호자 설정은 sets.js 에 있다. 저장 키는 바꾸지 않는다(사용자 기록 호환).
 const { $, setFeedback, modeLabels } = Shared; // shared.js
 const SPEECH = window.SpeechRecognition || window.webkitSpeechRecognition;
+const CAN_SPEAK = "speechSynthesis" in window && typeof window.SpeechSynthesisUtterance === "function"; // 음성 읽기(발음 듣기 🔊)
+let speaking = null; // 지금 읽는 중인 발화(🔊 버튼의 ‘읽는 중’ 표시용)
 const setsKey = "daily_vocab_sets_v2";
 const historyKey = "daily_vocab_history_v2";
 const SESSION_KEY = "daily_vocab_session_v1";
@@ -779,7 +781,7 @@ function displayQuestion() {
   $("readTitle").textContent = mode === "ko_en" ? "1. 영어로 말하기 (선택)" : "1. 영어로 읽기";
   $("readInstruction").textContent = mode === "ko_en" ? "영어 단어를 생각해서 말해 보세요. 철자는 아래에서 채점해요." : "마이크를 누르고 영어 단어를 읽어 보세요.";
   $("parentConfirm").textContent = "✓ 소리 내어 읽었어요";
-  $("hear").classList.toggle("hidden", mode === "ko_en");
+  speakDone(); updateHearWord();
   $("spellingArea").classList.toggle("hidden", mode !== "ko_en");
   $("spellingGuide").classList.toggle("hidden", mode !== "ko_en");
   $("micSpelling").disabled = false; $("penInput").disabled = false;
@@ -821,6 +823,7 @@ function showAnswer() {
   detail.className = "ipa";
   detail.textContent = w.ipa ? `발음 ${w.ipa}${w.hangul ? " · 한글 참고 발음: " + w.hangul : ""}` : "";
   parent.append(label, detail);
+  updateHearWord(); // 한글 → 영어: 정답이 보인 뒤에는 발음을 들을 수 있다
 }
 function normalizeSpelling(value) { const text = String(value).normalize("NFKC").trim().toLowerCase(); return /^[a-z](?:[\s,.-]+[a-z])+$/.test(text) ? text.replace(/[\s,.-]/g, "") : text; }
 function decodeSpelling(transcript) {
@@ -918,6 +921,7 @@ function stopRec() {
   document.querySelectorAll(".btn.mic").forEach((el) => el.classList.remove("listening"));
   $("micStop").disabled = true;
   window.speechSynthesis?.cancel();
+  speakDone();
 }
 function listen(lang, kind) {
   if (!sessionRunning || !question.w || question.unknown || (question.answerChecked && kind === "ko")) return;
@@ -931,14 +935,29 @@ function listen(lang, kind) {
     setFeedback(kind === "en" ? $("readFeedback") : $("answerFeedback"), "info", "인식된 말: " + transcript + " · 잘못 인식된 글자를 수정한 뒤 " + (kind === "en" ? "읽기 채점" : "정답 확인") + "을 눌러 주세요.");
   });
 }
+// ---- 단어 옆 발음 듣기(🔊 #hearWord) ----
+// 영어 단어가 문제로 보이는 방식(읽기 + 뜻, 영어 → 한글)은 처음부터 보이고, 한글 → 영어는 영어 단어가 답이라 채점(모름 포함)이 끝난 뒤에만 보인다.
+// 음성 읽기가 없는 브라우저에서는 아예 보이지 않는다(CAN_SPEAK·speaking 은 파일 머리에 있다).
+function updateHearWord() {
+  $("hearWord").classList.toggle("hidden", !CAN_SPEAK || (mode === "ko_en" && !question.answerChecked));
+}
+function speakDone(u) {
+  if (u && speaking !== u) return; // 새로 누른 발화가 이미 시작됐으면 앞 발화의 끝 신호는 무시한다
+  speaking = null;
+  $("hearWord").classList.remove("speaking");
+}
 function speak() {
   stopRec();
-  const w = question.w;
-  if (!("speechSynthesis" in window)) { alert("이 브라우저에는 음성 읽기 기능이 없습니다."); return; }
+  const w = question?.w;
+  if (!w || !CAN_SPEAK) return;
   const synth = window.speechSynthesis; synth.cancel();
   const u = new SpeechSynthesisUtterance(w.en); u.lang = "en-US"; u.rate = 0.82; u.pitch = 1;
   const v = synth.getVoices().find((v) => v.lang.toLowerCase().startsWith("en-us"));
   if (v) u.voice = v;
+  // 눌렀다는 표시. 읽기가 끝났다고 알려 주지 않는 기기(갤럭시 앱의 TTS 브리지)는 조금 뒤에 지운다.
+  speaking = u; $("hearWord").classList.add("speaking");
+  u.onend = u.onerror = () => speakDone(u);
+  setTimeout(() => speakDone(u), 1200 + w.en.length * 90);
   synth.speak(u);
 }
 function recordCurrentResult() {
@@ -1275,7 +1294,8 @@ $("againSame").addEventListener("click", () => {
 $("newTest").addEventListener("click", () => showView("home"));
 $("micEnglish").addEventListener("click", () => listen("en-US", "en"));
 $("micKorean").addEventListener("click", () => listen("ko-KR", "ko"));
-$("hear").addEventListener("click", speak);
+$("hearWord").addEventListener("click", speak);
+$("hearWord").addEventListener("mousedown", (e) => e.preventDefault()); // 답을 쓰던 입력칸의 초점(화면 키보드)을 뺏지 않는다
 $("parentConfirm").addEventListener("click", () => setRead(true, "", false, true));
 $("check").addEventListener("click", () => grade($("answerInput").value));
 $("checkRead").addEventListener("click", () => { stopRec(); const value = $("readInput").value.trim(); if (!value) { setFeedback($("readFeedback"), "bad", "영어 읽기 인식 결과를 먼저 입력하세요."); return; } setRead(correctEn(value, question.w), value); });
