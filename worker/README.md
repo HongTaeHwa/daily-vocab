@@ -70,7 +70,7 @@ Anthropic 콘솔에서 **월 사용 한도(spend limit)** 를 꼭 설정하세�
 - 다시 한 요청이 실패(시간 초과·거부·잘림 등)해도 앞 요청에서 얻은 새 단어가 있으면 그 단어와 복습(위 ‘하루 단어 수 채우기’)으로 저장합니다. 아이 기기가 오류(504) 대신 오늘의 단어를 받고, 크론이 다음 시간에 AI를 또 부르지 않습니다(`npm run tail`에 `daily_partial` 줄). 새 단어를 하나도 얻지 못한 채 실패하면 저장하지 않고 다음에(아이 기기가 다시 열 때, 크론은 다음 시간에) 다시 만듭니다.
 - **오늘 것 다시 만들기(2026-12-15)**: `POST /daily/<childId>`에 보호자 코드로 `{ "remake": true }`를 보내면 오늘 것이 있어도 새로 만들어 바꿉니다(날짜는 언제나 오늘, 가족 코드로는 있던 것을 그대로 돌려줌). 응답과 저장된 것에 `remadeAt`이 붙고 완료 표시는 지워지며, 그 전에 끝낸 기록이 늦게 올라와도 새것의 완료로 치지 않습니다. 만들다 실패하면 있던 것이 남습니다. 아이 기기에는 📬 도착 알림을 보냅니다. 이전 Worker는 `remake`를 무시하고 있던 것을 돌려주어 보호자 앱이 ‘다시 배포’를 안내합니다.
 - 형식은 AI 사전과 같아(영어·뜻·발음·허용 답안) 앱의 시험 엔진이 그대로 채점합니다. 기록에 `daily: "YYYY-MM-DD"`가 붙어 오면 그날 것에 완료(점수)를 표시합니다(중단 기록 제외).
-- 비용: 아이당 하루 1회, 텍스트 20단어 안팎이라 1원 미만 수준입니다. 품질이 아쉬우면 `DAILY_MODEL`을 `claude-opus-5-5`로 바꾸고 `npm run deploy`.
+- 비용: 아이당 하루 1회, 텍스트 20단어 안팎이라 1원 미만 수준입니다. 품질이 아쉬우면 `DAILY_MODEL`을 `claude-opus-5-6`으로 바꾸고 `npm run deploy`.
 - 크론은 Workers 무료 플랜에서 동작합니다. 배포 로그의 `scheduled` 항목 또는 `npm run tail`의 `daily_cron` 줄로 확인할 수 있습니다.
 
 ## 알림 (Web Push · VAPID 키)
@@ -124,7 +124,7 @@ Anthropic 콘솔에서 **월 사용 한도(spend limit)** 를 꼭 설정하세�
 
 | 항목 | 방법 |
 |---|---|
-| 모델 | `wrangler.jsonc`의 `CLAUDE_MODEL` (`claude-opus-5-5` 기본 / `claude-sonnet-5-5` / `claude-haiku-5-5`) 수정 후 `npm run deploy`. 2차 채점 모델은 `GRADE_MODEL`(기본 `claude-haiku-5-5`), 단어 찾기는 `LOOKUP_MODEL`(기본 `claude-sonnet-5-5`), 문제 물어보기는 `TUTOR_MODEL`(기본 `claude-sonnet-5-5`, 더 정확하게는 `claude-opus-5-5`), 오늘의 단어는 `DAILY_MODEL` |
+| 모델 | `wrangler.jsonc`의 `CLAUDE_MODEL` (`claude-opus-5-6` 기본 / `claude-sonnet-5-5` / `claude-haiku-5-5`) 수정 후 `npm run deploy`. 2차 채점 모델은 `GRADE_MODEL`(기본 `claude-haiku-5-5`), 단어 찾기는 `LOOKUP_MODEL`(기본 `claude-sonnet-5-5`), 문제 물어보기는 `TUTOR_MODEL`(기본 `claude-sonnet-5-5`, 더 정확하게는 `claude-opus-5-6`), 오늘의 단어는 `DAILY_MODEL` |
 | 영어 읽기 듣기 | `wrangler.jsonc`의 `ai` 바인딩(비밀값 없음, `npm run deploy`로 함께 켜짐). Workers AI 무료 한도는 하루 10,000 뉴런(이 모델 약 214분)이고 `worker.js`의 `HEAR_DAILY_MAX`(400번, 한 번을 30초로 쳐도 9,326 뉴런)가 그 안에서 멈추게 합니다. 같은 Cloudflare 계정에서 다른 Workers AI를 쓰면 한도를 나눠 씁니다. `npm run dev`에서도 이 기능은 실제 Cloudflare를 불러 한도를 씁니다 |
 | 오늘의 단어 모델 | `wrangler.jsonc`의 `DAILY_MODEL` (기본 `claude-sonnet-5-5`) 수정 후 `npm run deploy` |
 | 오늘의 단어 크론 | `wrangler.jsonc`의 `triggers.crons` (기본 매시 0분; 생성 시각은 아이별 계획의 `hour`) |

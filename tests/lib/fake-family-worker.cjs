@@ -375,7 +375,7 @@ async function createFakeWorker(page, { server, familyCode, parentCode, setSync 
     if (url.pathname === "/recognize" && req.method() === "POST") {
       // 사진 인식 가짜 응답(보호자 앱 편집기가 보호자 코드로 부르는지 확인용): 사진마다 apple 한 단어
       if (!familyOk) return unauthorized();
-      return reply(route, 200, { words: [{ number: 1, en: "apple", ko: "사과", ipa: "ˈæpl", aliases: ["사과"], generated: false }], note: "", model: "claude-opus-5-5", usage: {} });
+      return reply(route, 200, { words: [{ number: 1, en: "apple", ko: "사과", ipa: "ˈæpl", aliases: ["사과"], generated: false }], note: "", model: "claude-opus-5-6", usage: {} });
     }
     if (url.pathname === "/define" && req.method() === "POST") {
       if (!familyOk) return unauthorized();

@@ -7,9 +7,9 @@
   "workers_dev": true,
   "preview_urls": false,
   "vars": {
-    // 사진 인식 모델: claude-opus-5-5(기본, 가장 정확) / claude-sonnet-5-5(빠름) / claude-haiku-5-5(가장 저렴)
-    "CLAUDE_MODEL": "claude-opus-5-5",
-    // 오늘의 단어 생성 모델(텍스트만, 하루 아이당 20단어 안팎). 품질이 아쉬우면 claude-opus-5-5 로.
+    // 사진 인식 모델: claude-opus-5-6(기본, 가장 정확) / claude-sonnet-5-5(빠름) / claude-haiku-5-5(가장 저렴). 되돌리려면 claude-opus-5-5
+    "CLAUDE_MODEL": "claude-opus-5-6",
+    // 오늘의 단어 생성 모델(텍스트만, 하루 아이당 20단어 안팎). 품질이 아쉬우면 claude-opus-5-6 으로.
     "DAILY_MODEL": "claude-sonnet-5-5",
     // 앱이 배포된 주소만 허용 (쉼표로 여러 개). 로컬 개발은 .dev.vars 에서 덮어쓴다.
     "ALLOWED_ORIGINS": "https://hongtaehwa.github.io",

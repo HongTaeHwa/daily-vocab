@@ -45,7 +45,7 @@
 //                                finish(/sync 로 방금 끝낸 시험이 오면 → 보호자 폰), summary(보호자 기기별 summaryHour → 아이별 오늘 한 줄), test(/push/test)
 //
 // 비밀값: ANTHROPIC_API_KEY, APP_PASSCODE, PARENT_PASSCODE(선택: 보호자 폰에서 아이들 기록 보기), VAPID_PRIVATE_KEY(선택: 알림)   (wrangler secret put ...)
-// 변수:   CLAUDE_MODEL(기본 claude-opus-5-5), DAILY_MODEL(오늘의 단어 생성, 기본 claude-sonnet-5-5), ALLOWED_ORIGINS(쉼표 구분), ANTHROPIC_WORKSPACE_ID(선택),
+// 변수:   CLAUDE_MODEL(기본 claude-opus-5-6), DAILY_MODEL(오늘의 단어 생성, 기본 claude-sonnet-5-5), ALLOWED_ORIGINS(쉼표 구분), ANTHROPIC_WORKSPACE_ID(선택),
 //         VAPID_PUBLIC_KEY·VAPID_SUBJECT(알림, npm run vapid 로 만든 공개 키)   (wrangler.jsonc vars)
 // 바인딩: AI(선택, Workers AI: 영어 읽기 듣기 /hear, 없으면 503), RATE_LIMITER(선택, ratelimits), RELAY(Durable Object, 아래 참고), FAMILY(Durable Object FamilyStore: 가족 기록함)
 //
@@ -54,14 +54,14 @@
 // Durable Object(AnthropicRelay, locationHint "wnam")를 통해 보낸다. RELAY 바인딩이 없으면 직접 호출한다.
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
-const DEFAULT_MODEL = "claude-opus-5-5";
-const ALLOWED_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+const DEFAULT_MODEL = "claude-opus-5-6";
+const ALLOWED_MODELS = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]; // opus-5-5 는 되돌릴 때 쓴다
 const DEFAULT_ORIGINS = ["https://hongtaehwa.github.io"];
 const MEDIA_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_IMAGE_BASE64 = 8 * 1024 * 1024;
 const MAX_DEFINE_WORDS = 60;
 const LOOKUP_MODEL_DEFAULT = "claude-sonnet-5-5"; // 단어 찾기(뜻·발음·예문)는 한 단어씩이라 sonnet 이면 충분하다(`LOOKUP_MODEL`로 변경)
-const TUTOR_MODEL_DEFAULT = "claude-sonnet-5-5"; // 문제 물어보기(문제지 사진 읽기 + 풀이 설명). 더 정확하게 하려면 TUTOR_MODEL=claude-opus-5-5
+const TUTOR_MODEL_DEFAULT = "claude-sonnet-5-5"; // 문제 물어보기(문제지 사진 읽기 + 풀이 설명). 더 정확하게 하려면 TUTOR_MODEL=claude-opus-5-6
 const TUTOR_KINDS = ["explain", "translate", "grammar", "check", "ask"];
 const MAX_TUTOR_QUESTION = 300;
 const MAX_CHILD_QUESTIONS = 300; // 아이당 보관하는 질문 요약 수(사진은 저장하지 않는다)
@@ -2359,6 +2359,11 @@ function sanitizeWords(data) {
 function parseJsonMessage(message, hints) {
   if (message.stop_reason === "refusal") return { status: 422, body: { error: "refused", message: hints.refused } };
   if (message.stop_reason === "max_tokens") return { status: 422, body: { error: "truncated", message: hints.truncated } };
+  // Opus 5.6부터: 스키마에 맞는 답을 끝내 만들지 못하면 200 + 이 종료 이유로 온다. 내용이 멀쩡해 보여도 버린다(다시 보내면 될 수 있음).
+  if (message.stop_reason === "schema_enforcement_failed") {
+    console.error("schema_enforcement_failed", message.model || "");
+    return { status: 502, body: { error: "bad_upstream", message: "AI가 답을 제대로 정리하지 못했습니다. 다시 시도해 주세요." } };
+  }
   const text = (message.content || [])
     .filter((b) => b && b.type === "text")
     .map((b) => b.text)
