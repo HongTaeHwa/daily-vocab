@@ -2658,7 +2658,7 @@ async function gradeAnswer(request, env, cors) {
 }
 
 // 영어 읽기 듣기: POST /hear {en, audio} → {text, model}. audio 는 앱이 녹음한 단어 하나(WAV 16kHz 모노 16비트, base64).
-// 앱은 브라우저 음성 인식이 못 알아들었을 때만 부르고, 맞는지는 앱(quiz.js readScore)이 판단한다. 읽을 단어는 인식 힌트로만 쓴다.
+// 앱은 브라우저 음성 인식이 못 알아들었을 때만 부르고, 맞는지는 앱(quiz.js correctEn)이 판단한다.
 // Cloudflare Workers AI 의 무료 한도(하루 10,000 뉴런, 이 모델은 1분에 46.63 뉴런) 안에서만 쓰도록 하루 횟수를 센다(FamilyStore.countHearing).
 // 한 번을 30초로 넉넉히 쳐도 400번 = 9,326 뉴런이라 유료 요금제에서도 추가 요금이 생기지 않는다. 녹음은 저장하지도 로그에 남기지도 않는다.
 const HEAR_MODEL = "@cf/openai/whisper-large-v3-turbo";
@@ -2691,13 +2691,14 @@ async function hearReading(request, env, cors) {
   }
   const en = clean(body?.en).replace(/\s+/g, " ").slice(0, 80);
   if (!/^[A-Za-z][^<>{}\r\n]*$/.test(en)) return json(400, { error: "bad_request", message: "en(읽을 영어 단어)이 필요합니다." }, cors);
+  // 읽을 단어는 확인만 하고 인식기에는 알려 주지 않는다: 힌트로 주면 틀린 발음도 그 단어로 고쳐 적는다(docs/DESIGN.md 35절).
   if (wavSeconds(body?.audio) < 0.1) return json(400, { error: "bad_request", message: "audio 는 8초 이하의 WAV(16kHz 모노 16비트) base64 여야 합니다." }, cors);
   const counted = await env.FAMILY.get(env.FAMILY.idFromName("family")).fetch("https://family.internal/hear-count", { method: "POST" });
   if (!counted.ok) return json(429, { error: "hear_limit", message: "오늘 꼼꼼히 듣기를 다 썼습니다. 내일 다시 쓸 수 있어요." }, cors);
   let timer;
   try {
     const result = await Promise.race([
-      env.AI.run(HEAR_MODEL, { audio: body.audio, task: "transcribe", language: "en", vad_filter: true, initial_prompt: `English vocabulary word: ${en}.` }),
+      env.AI.run(HEAR_MODEL, { audio: body.audio, task: "transcribe", language: "en", vad_filter: true }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(Error("timeout")), HEAR_TIMEOUT); }),
     ]);
     return json(200, { text: clean(result?.text).slice(0, 200), model: HEAR_MODEL }, cors);

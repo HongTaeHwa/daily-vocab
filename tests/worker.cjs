@@ -258,7 +258,7 @@ const { pathToFileURL } = require("url");
     res = await hear({ en: " empathy ", audio: wav(1) });
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { text: "Empathy.", model: "@cf/openai/whisper-large-v3-turbo" });
-    assert.deepEqual({ ...runs[0].input, audio: 0 }, { audio: 0, task: "transcribe", language: "en", vad_filter: true, initial_prompt: "English vocabulary word: empathy." });
+    assert.deepEqual({ ...runs[0].input, audio: 0 }, { audio: 0, task: "transcribe", language: "en", vad_filter: true }, "the recognizer is never told the expected word");
     assert.equal(calls.length, before, "no Anthropic call for listening");
     assert.deepEqual([...kept.keys()], ["hear"], "only a daily counter is stored");
     assert.deepEqual(kept.get("hear"), { date: new Date().toISOString().slice(0, 10), count: 1 });

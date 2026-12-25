@@ -605,7 +605,6 @@ function newSession(missedOnly = false, snapshot = null, source = null, options 
   saveSessionState();
   return true;
 }
-function normEn(s) { return String(s || "").toLowerCase().normalize("NFKC").replace(/[^a-z]/g, ""); }
 // 뜻 비교 전에 ‘…을/를’, ‘~에게’, ‘-에’ 같은 자리표시 조사와 괄호 설명, 문장 앞의 조사를 뗀다(책의 ‘…을 제출하다’와 답 ‘제출하다’가 같도록).
 const KO_PARTICLES = "에게서|에게|한테서|한테|으로|에서|부터|까지|께서|께|을|를|이|가|은|는|에|와|과|로|의"; // 긴 조사가 먼저(정규식 대안은 왼쪽부터 맞춘다)
 const KO_PLACEHOLDER = new RegExp(`(?:…|\\.{2,}|~|-|_+|\\([^)]*\\)|\\[[^\\]]*\\])\\s*(?:${KO_PARTICLES})?\\s*`, "g");
@@ -623,71 +622,26 @@ function correctKo(spoken, w) {
   return [...w.aliases, ...w.ko.split(/[·,;|]/)].map(normKo).filter(Boolean)
     .some((x) => x === ans || (x.length >= 2 && ans.length > x.length && ans.length - x.length <= 2 && ans.endsWith(x)));
 }
-// 영어 읽기 채점: 인식된 말에 그 단어(구면 단어들이 차례로)가 있거나, 글자만 남겨 같으면 통과. 대문자(Christmas)·구(give up)·하이픈(e-mail)도.
-function correctEn(spoken, w) {
-  const target = String(w.en || "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
-  if (!target.length) return false;
-  const said = String(spoken || "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
-  for (let i = 0; i + target.length <= said.length; i++) if (target.every((t, j) => said[i + j] === t)) return true;
-  return normEn(spoken) === normEn(w.en);
-}
-// 음성 인식은 제대로 읽어도 같은 소리의 다른 단어(write → right, eight → 8)나 비슷한 단어(vary → very)를 돌려줄 때가 많다.
-// 그래서 글자가 다르면 ① 같은 소리 목록·숫자 ② 끝에 s/d 가 붙거나 빠진 것 ③ 소리 열쇠(soundKey)의 비슷한 정도로 한 번 더 본다.
-// soundKey 는 한국 학생이 헷갈리기 쉬운 소리(v·b, f·p, r·l, th·s, z·s)를 같은 글자로 모은다. 발음 평가가 아니라 ‘그 단어를 읽었는지’만 본다.
-const SOUND_PASS = 0.8;
+// 영어 읽기 채점: 그 단어로 들렸을 때만 통과한다. 인식기는 틀리게 읽어도 아는 단어로 고쳐 적는 일이 많아서(발음 평가가 아니다)
+// ‘비슷한 소리’까지 받아 주면 틀린 발음이 대부분 통과한다(hate → height, recept → receipt; docs/DESIGN.md 35절).
+// 글자가 달라도 통과시키는 것은 소리가 정말 같은 단어(write ↔ right), 숫자(8), 영국식·미국식 철자(colour ↔ color)뿐이다.
 const NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(" ");
-const SAME_SOUNDS = "one won|two too to|for four fore|eight ate|know no|knew new|hour our|flour flower|their there|whole hole|sight site cite|aisle isle|buy by bye|sew so sow|choir quire|colonel kernel|desert dessert|die dye|idle idol|pair pear pare|bare bear|wear where ware|hair hare|fair fare|stair stare|pour pore poor|war wore|warn worn|board bored|bury berry|key quay|through threw|toe tow|you ewe|wood would|which witch|weather whether|rain reign rein|vain vein vane|break brake|piece peace|patience patients|presence presents|course coarse|council counsel|passed past|missed mist|allowed aloud|guest guessed|sword soared|scene seen|cent scent sent|cell sell|I eye".toLowerCase().split("|").map((g) => g.split(" "));
-function soundKey(s) {
-  return String(s).replace(/[^a-z]/g, "")
-    .replace(/^(?:wr|rh)/, "r").replace(/^wh/, "w").replace(/^kn/, "n").replace(/^ps/, "s").replace(/mb$/, "m")
-    .replace(/eigh/g, "ay").replace(/igh/g, "y").replace(/ough$/, "uf").replace(/gh/g, "").replace(/ph/g, "f").replace(/tion|sion/g, "shn").replace(/th/g, "s").replace(/ck/g, "k")
-    .replace(/c(?=[eiy])/g, "s").replace(/[cq]/g, "k").replace(/x/g, "ks").replace(/v/g, "b").replace(/f/g, "p").replace(/r/g, "l").replace(/z/g, "s")
-    .replace(/e$/, "").replace(/(.)\1+/g, "$1").replace(/[aeiouy]+/g, (v) => (v[0] === "y" ? "i" : v[0]));
+const SAME_SOUNDS = "one won|two too to|for four fore|eight ate|know no|knew new|hour our|flour flower|their there|whole hole|sight site cite|aisle isle|buy by bye|sew so sow|choir quire|colonel kernel|desert dessert|die dye|idle idol|pair pear pare|bare bear|wear where ware|hair hare|fair fare|stair stare|pour pore poor|war wore|warn worn|board bored|bury berry|key quay|through threw|toe tow|you ewe|wood would|which witch|weather whether|rain reign rein|vain vein vane|break brake|piece peace|patience patients|presence presents|course coarse|council counsel|passed past|missed mist|allowed aloud|guest guessed|sword soared|scene seen|cent scent sent|cell sell|I eye|write right rite wright|wait weight|way weigh|vary very|week weak|see sea|sees seas seize|meet meat|son sun|some sum|tale tail|male mail|sail sale|plain plane|peek peak pique|route root|role roll|raise rays raze|read reed|read red|lead led|heal heel|hear here|heard herd|seam seem|throne thrown|tide tied|yolk yoke|ceiling sealing|cereal serial|chews choose|cause caws|clause claws|close clothes|dew due do|fir fur|flea flee|groan grown|hi high|in inn|knight night|knot not|knows nose|lessen lesson|loan lone|made maid|main mane|morning mourning|muscle mussel|none nun|or oar ore|pale pail|pause paws|pray prey|praise prays preys|pride pried|prince prints|principal principle|profit prophet|rap wrap|ring wring|rose rows|soar sore|sole soul|stake steak|stationary stationery|steal steel|straight strait|suite sweet|taught taut|tea tee|team teem|waist waste|wave waive|whale wail|wine whine|bail bale|ball bawl|band banned|base bass|beach beech|beat beet|bee be|blew blue|boy buoy|cast caste|capital capitol|complement compliment|chord cord|creak creek|crews cruise|dual duel|fined find|foul fowl|gait gate|great grate|hall haul|him hymn|holy wholly|lie lye|mind mined|moose mousse|pact packed|pedal peddle|real reel|sleigh slay|step steppe|tax tacks|told tolled|tray trey|vale veil|vice vise|wade weighed|wet whet|while wile|affect effect|accept except|grey gray|tyre tire|cheque check|plough plow|programme program".toLowerCase().split("|").map((g) => g.split(" "));
+const SPELLED_OUT = ["is land"]; // 철자대로 읽은 것(island → is land): 붙이면 글자가 같지만 다른 발음이다
+function enWords(s) { return String(s || "").toLowerCase().normalize("NFKC").replace(/\d+/g, (d) => ` ${NUMBER_WORDS[Number(d)] || ""} `).split(/[^a-z]+/).filter(Boolean); }
+function usSpelling(s) { return s.replace(/(..)our/, "$1or").replace(/([iy])s(e[ds]?|ing)$/, "$1z$2").replace(/([bt])re$/, "$1er"); }
+function sameSound(a, b) { return usSpelling(a) === usSpelling(b) || SAME_SOUNDS.some((g) => g.includes(a) && g.includes(b)); }
+function correctEn(spoken, w) {
+  const target = enWords(w.en), said = enWords(spoken);
+  if (!target.length || SPELLED_OUT.includes(said.join(" "))) return false;
+  const same = said.length <= target.length + 3 ? sameSound : (a, b) => a === b; // 긴 문장은 글자가 같을 때만(옆 사람 말의 to·no 등)
+  for (let i = 0; i + target.length <= said.length; i++) if (target.every((t, j) => same(said[i + j], t))) return true;
+  return said.join("") === target.join(""); // everyday ↔ every day, e-mail ↔ email
 }
-// 소리 열쇠 두 개가 비슷한 정도(0~1). 모음끼리 바뀐 것과 모음이 더 들리거나 빠진 것(스트라이크)은 자음이 다른 것의 절반으로 센다.
-function soundSimilarity(a, b) {
-  const x = soundKey(a), y = soundKey(b);
-  if (!x || !y) return 0;
-  const vowel = (c) => "aeiou".includes(c), gap = (c) => (vowel(c) ? 0.5 : 1);
-  const row = [0];
-  for (let j = 1; j <= y.length; j++) row[j] = row[j - 1] + gap(y[j - 1]);
-  for (let i = 1; i <= x.length; i++) {
-    let diagonal = row[0];
-    row[0] += gap(x[i - 1]);
-    for (let j = 1; j <= y.length; j++) {
-      const change = x[i - 1] === y[j - 1] ? 0 : vowel(x[i - 1]) && vowel(y[j - 1]) ? 0.5 : 1;
-      const best = Math.min(row[j] + gap(x[i - 1]), row[j - 1] + gap(y[j - 1]), diagonal + change);
-      diagonal = row[j];
-      row[j] = best;
-    }
-  }
-  // 자음 하나(또는 모음 둘)보다 많이 다르면 길이가 길어도 다른 단어로 본다(experience ↔ experiment).
-  return row[y.length] > 1 ? 0 : 1 - row[y.length] / Math.max(x.length, y.length);
-}
-// 들린 말 하나의 점수: 1 = 그 단어, SOUND_PASS 이상 = 비슷한 소리(통과), 그 밑 = 다른 단어. 긴 문장은 글자가 같을 때만 통과한다.
-function readScore(spoken, w) {
-  if (correctEn(spoken, w)) return 1;
-  const target = normEn(w.en);
-  const said = String(spoken || "").toLowerCase().normalize("NFKC").replace(/\d+/g, (d) => " " + (NUMBER_WORDS[Number(d)] || "") + " ").split(/[^a-z]+/).filter(Boolean);
-  const size = String(w.en || "").split(/[^A-Za-z]+/).filter(Boolean).length;
-  if (!target || !said.length || said.length > size + 3) return 0;
-  let best = 0;
-  for (let i = 0; i < said.length; i++) for (let j = i + 1; j <= Math.min(said.length, i + size + 2); j++) {
-    const part = said.slice(i, j).join("");
-    if (part === target || SAME_SOUNDS.some((g) => g.includes(part) && g.includes(target))) return 1;
-    const [short, long] = part.length < target.length ? [part, target] : [target, part];
-    const ending = short.length >= 3 && long.startsWith(short) && /^(?:e?s|e?d)$/.test(long.slice(short.length));
-    best = Math.max(best, ending ? 0.9 : soundSimilarity(part, target));
-  }
-  return best;
-}
-// 인식 후보들 가운데 그 단어에 가장 가까운 것. 아무것도 가깝지 않으면 인식기가 가장 먼저 준 말을 보여 준다.
-// 비슷한 소리라도 이 시험에 나오는 다른 단어(prefer ↔ refer)로 들렸으면 통과시키지 않는다.
+// 들린 말들(말한 순서대로 나뉘어 올 수 있다) 가운데 그 단어가 있으면 통과. 없으면 맨 앞(전체)을 보여 준다.
 function pickHeard(heard, w) {
-  const others = new Set(queue.map((x) => normEn(x.en)).filter((en) => en !== normEn(w.en)));
-  const scored = heard.map((text) => { const score = readScore(text, w); return { text, score: score < 1 && others.has(normEn(text)) ? 0 : score }; });
-  const best = scored.reduce((a, b) => (b.score > a.score ? b : a), scored[0]);
-  return best.score >= SOUND_PASS ? { ...best, pass: true } : { ...scored[0], pass: false };
+  const hit = heard.find((text) => correctEn(text, w));
+  return { text: hit ?? heard[0], pass: hit !== undefined };
 }
 
 // ---- 음성 인식 ----
@@ -713,9 +667,10 @@ function refreshMicEnvironment() {
   $("micEnvironment").textContent = (problem || "안전한 연결이 확인됐습니다.") + "\n" + (SPEECH ? "음성 인식 기능이 감지됐습니다. ① 권한 요청 후 ② 음성 인식 시험으로 확인하세요." : "이 브라우저는 웹 음성 인식을 지원하지 않습니다. Chrome 또는 직접 입력을 이용하세요.");
   $("micEnvironment").className = "mic-diagnosis" + (problem || !SPEECH ? " warn" : "");
 }
-// reading: 영어 읽기일 때 그 단어(w). 읽기는 후보를 여러 개 받아 onHeard(후보 배열)로 넘기고, 끝까지 최종 결과가 오지 않는 기기(iPhone)를 위해 중간 결과도 모은다.
-// 아무 말도 얻지 못하면 onNothing()을 부른다(다음 시도는 서버가 듣는다).
-const READ_CANDIDATES = 5, READ_START_MS = 8000, READ_LISTEN_MS = 10000, READ_QUIET_MS = 1500;
+// reading: 영어 읽기일 때 그 단어(w). 읽기는 들린 말(배열)을 넘기고, 끝까지 최종 결과가 오지 않는 기기(iPhone)를 위해 중간 결과도 모은다.
+// 인식기의 첫 번째 후보만 쓰고 읽을 단어를 알려 주지 않는다: 후보를 여러 개 보거나 힌트를 주면 틀린 발음도 통과한다.
+// 아무 말도 얻지 못하면 onNothing(blocked)을 부른다. blocked: 말이 없었던 것이 아니라 음성 인식 자체가 안 되는 기기·상태.
+const READ_START_MS = 8000, READ_LISTEN_MS = 10000, READ_QUIET_MS = 1500;
 let micStartedOnce = false; // 권한 창에 답하느라 처음 시작은 오래 걸릴 수 있다
 function startRecognition(lang, out, button, onTranscript, reading = null, onNothing = null) {
   if (permissionPending) { setFeedback(out, "info", "먼저 마이크 권한 요청 창에서 허용 또는 차단을 선택해 주세요."); return; }
@@ -723,12 +678,11 @@ function startRecognition(lang, out, button, onTranscript, reading = null, onNot
   const problem = micContextError();
   if (problem || !SPEECH) { setFeedback(out, "bad", problem || "이 브라우저는 웹 음성 인식을 지원하지 않습니다. 키보드 🎤 또는 직접 입력을 이용하세요."); return; }
   let rec;
-  try { rec = new SPEECH(); } catch (e) { setFeedback(out, "bad", "음성 인식을 시작할 수 없습니다. Chrome에서 다시 시도하세요."); return; }
-  recognition = rec; rec.lang = lang; rec.continuous = false; rec.interimResults = Boolean(reading); rec.maxAlternatives = reading ? READ_CANDIDATES : 1;
-  if (reading) rec.hintWords = [reading.en]; // 갤럭시 앱(bridge.js)만 읽는다: 인식기에 ‘이 단어일 것’이라고 알려 준다
+  try { rec = new SPEECH(); } catch (e) { setFeedback(out, "bad", "음성 인식을 시작할 수 없습니다. Chrome에서 다시 시도하세요."); onNothing?.(true); return; }
+  recognition = rec; rec.lang = lang; rec.continuous = false; rec.interimResults = Boolean(reading); rec.maxAlternatives = 1;
   let received = false, endedWithError = false, timer = 0, quietTimer = 0;
   const finals = [], partials = [];
-  const heard = () => [...new Set(finals.length ? [...finals, finals.join(" ")] : partials.slice().reverse())]; // 최종 결과가 하나도 없을 때만 중간 결과(최근 것부터)
+  const heard = () => finals.length ? [...new Set([finals.join(" "), ...finals])] : partials.slice(-1); // 최종 결과가 하나도 없을 때만 마지막 중간 결과
   const deliver = () => { if (received || recognition !== rec) return false; const list = heard(); if (!list.length) return false; received = true; stopRec(); browserHearFails = 0; onTranscript(list); return true; };
   const expire = (ms) => { clearTimeout(timer); timer = setTimeout(() => { if (recognition !== rec || (reading && deliver())) return; stopRec(); setFeedback(out, "bad", "음성 인식 응답이 없습니다. 권한 창과 인터넷 연결을 확인한 뒤 다시 시도하세요."); onNothing?.(); }, ms); };
   expire(reading && micStartedOnce ? READ_START_MS : 30000);
@@ -739,8 +693,8 @@ function startRecognition(lang, out, button, onTranscript, reading = null, onNot
   rec.onstart = () => { if (recognition !== rec) return; micStartedOnce = true; if (reading) expire(READ_LISTEN_MS); button.classList.add("listening"); setFeedback(out, "info", reading ? SPEAK_NOW : "듣는 중… " + (lang === "ko-KR" ? "한국어로" : "영어로") + " 말해 주세요."); };
   if (reading) rec.onresult = (e) => {
     if (recognition !== rec) return;
-    for (let i = e.resultIndex || 0; i < (e.results?.length || 0); i++) for (let j = 0; j < e.results[i].length; j++) {
-      const text = e.results[i][j]?.transcript?.trim();
+    for (let i = e.resultIndex || 0; i < (e.results?.length || 0); i++) {
+      const text = e.results[i][0]?.transcript?.trim();
       if (text) (e.results[i].isFinal === false ? partials : finals).push(text);
     }
     // 맞게 들렸으면 바로 끝낸다. 아니면 조금 더 듣고, 조용해지면 지금까지 들은 말로 채점한다.
@@ -749,17 +703,17 @@ function startRecognition(lang, out, button, onTranscript, reading = null, onNot
     if (heard().length) quietTimer = setTimeout(deliver, READ_QUIET_MS);
   };
   else rec.onresult = (e) => { if (recognition !== rec) return; const transcript = e.results?.[e.resultIndex || 0]?.[0]?.transcript?.trim() || ""; if (!transcript) return; received = true; onTranscript(transcript); };
-  rec.onerror = (e) => { if (recognition !== rec || (reading && deliver())) return; endedWithError = true; setFeedback(out, "bad", micReason(e.error)); };
+  rec.onerror = (e) => { if (recognition !== rec || (reading && deliver())) return; endedWithError = true; setFeedback(out, "bad", micReason(e.error)); if (reading) { stopRec(); onNothing?.(!["no-speech", "aborted"].includes(e.error)); } }; // 오류 뒤 끝 신호가 오지 않는 기기가 있어 여기서 끝낸다
   rec.onend = () => { if (recognition !== rec || (reading && deliver())) return; recognition = null; if (!received) onNothing?.(); rec.cleanup(); if (!received && !endedWithError) setFeedback(out, "info", "인식된 말 없이 종료됐습니다. 다시 말하거나 입력칸에 직접 입력하세요."); };
-  try { window.speechSynthesis?.cancel(); rec.start(); } catch (e) { recognition = null; rec.cleanup(); setFeedback(out, "bad", "음성 인식 시작 실패 (" + e.name + "). 권한을 확인한 뒤 다시 눌러 주세요."); }
+  try { window.speechSynthesis?.cancel(); rec.start(); } catch (e) { recognition = null; rec.cleanup(); setFeedback(out, "bad", "음성 인식 시작 실패 (" + e.name + "). 권한을 확인한 뒤 다시 눌러 주세요."); onNothing?.(true); }
 }
 function testMicrophone() { startRecognition("ko-KR", $("micTestResult"), $("micTest"), (text) => setFeedback($("micTestResult"), "good", "✓ 음성 인식 성공! 인식 내용: " + text)); }
 
 // ---- 서버로 듣기(영어 읽기의 두 번째 시도) ----
 // 브라우저·기기의 음성 인식이 못 알아들었을 때만 단어 하나를 녹음해(최대 5초) 가족 AI 서버의 음성 인식(sets.js hearReading → Worker /hear)에 맡긴다.
-// 서버는 읽을 단어를 힌트로 받아 한국식 발음도 잘 알아듣는다. 녹음은 기기에도 서버에도 저장하지 않는다. 소리가 없으면 보내지 않는다.
+// 서버의 음성 인식에도 읽을 단어를 알려 주지 않는다(틀린 발음을 그 단어로 고쳐 듣는다). 녹음은 기기에도 서버에도 저장하지 않는다. 소리가 없으면 보내지 않는다.
 const SPEAK_NOW = "🔴 지금 말하세요! 영어 단어를 또박또박 읽어 주세요.";
-const HEAR_RATE = 16000, HEAR_MAX_MS = 5000, HEAR_WAIT_MS = 4000, HEAR_TAIL_MS = 700, HEAR_LEAD_MS = 300;
+const HEAR_RATE = 16000, HEAR_MAX_MS = 5000, HEAR_WAIT_MS = 4000, HEAR_TAIL_MS = 700, HEAR_LEAD_MS = 300, HEAR_START_MS = 3000;
 const HEAR_WORKLET = `registerProcessor("vocab-hear", class extends AudioWorkletProcessor {
   constructor() { super(); this.block = new Float32Array(1024); this.size = 0; }
   process(inputs) {
@@ -771,14 +725,15 @@ const HEAR_WORKLET = `registerProcessor("vocab-hear", class extends AudioWorklet
   }
 });`;
 let browserHearFails = 0; // 브라우저 음성 인식이 잇달아 아무 말도 주지 못한 횟수(홈 화면에 설치한 iPhone 앱 등): 2번이면 처음부터 서버가 듣는다
+let recordBroken = false; // 녹음이 안 되는 기기(갤럭시 앱 v1.6 이하 등): 브라우저 음성 인식만 쓴다
 function canHearOnServer() {
-  return typeof hearReading === "function" && hearReading.available() && Boolean(navigator.mediaDevices?.getUserMedia && window.AudioContext && window.AudioWorkletNode) && !micContextError();
+  return !recordBroken && typeof hearReading === "function" && hearReading.available() && Boolean(navigator.mediaDevices?.getUserMedia && window.AudioContext && window.AudioWorkletNode) && !micContextError();
 }
 // 마이크 소리에서 단어 하나를 잘라 Float32Array 로 돌려준다. 말이 시작되지 않으면 null.
 async function captureWord(ctx, media, onReady) {
   const moduleUrl = URL.createObjectURL(new Blob([HEAR_WORKLET], { type: "text/javascript" }));
   try { await ctx.audioWorklet.addModule(moduleUrl); } finally { URL.revokeObjectURL(moduleUrl); }
-  await ctx.resume();
+  await Promise.race([ctx.resume(), new Promise((_, reject) => setTimeout(() => reject(Error("audio not running")), HEAR_START_MS))]); // 터치 밖에서는 끝없이 기다리는 브라우저가 있다
   const node = new AudioWorkletNode(ctx, "vocab-hear");
   ctx.createMediaStreamSource(media).connect(node);
   node.connect(ctx.destination); // 소리를 내보내지는 않는다(출력은 비어 있음). 이어 두어야 처리가 돌아가는 브라우저가 있다
@@ -830,11 +785,12 @@ function wavBase64(samples, rate) {
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(binary);
 }
+// onNothing(broken): 말을 얻지 못함. broken 은 녹음 자체가 안 된 것(서버에 보내기 전의 오류).
 function startHearing(w, out, button, onHeard, onNothing) {
   if (permissionPending) { setFeedback(out, "info", "먼저 마이크 권한 요청 창에서 허용 또는 차단을 선택해 주세요."); return; }
   if (recognition) { stopRec(); setFeedback(out, "info", "듣기를 멈췄어요. 마이크 버튼을 다시 눌러 주세요."); return; }
   const controller = new AbortController(), ctx = new AudioContext(); // 터치한 순간에 만들어야 iPhone 에서 켜진다
-  let media = null;
+  let media = null, sent = false;
   const release = () => { media?.getTracks().forEach((t) => t.stop()); media = null; if (ctx.state !== "closed") ctx.close().catch(() => {}); };
   const rec = {
     abort() { controller.abort(); release(); },
@@ -856,14 +812,16 @@ function startHearing(w, out, button, onHeard, onNothing) {
       release(); button.classList.remove("listening");
       if (!samples) { finish(); setFeedback(out, "bad", "소리가 들리지 않았어요. 마이크 가까이에서 다시 읽어 주세요."); onNothing(); return; }
       setFeedback(out, "info", "잘 들었어요. 확인하는 중…");
+      sent = true;
       const text = await hearReading(w.en, wavBase64(samples, rate), controller.signal);
       if (!finish()) return;
       if (text) onHeard([text]);
       else { setFeedback(out, "bad", "말소리를 알아듣지 못했어요. 조금 더 크게 다시 읽어 주세요."); onNothing(); }
     } catch (e) {
       if (!finish()) return;
-      if (e?.name === "NotAllowedError") setFeedback(out, "bad", micReason("not-allowed"));
-      else { setFeedback(out, "bad", "이번에는 확인하지 못했어요. 다시 눌러 읽거나 ‘소리 내어 읽었어요’를 누르세요."); onNothing(); }
+      const denied = e?.name === "NotAllowedError";
+      setFeedback(out, "bad", denied ? micReason("not-allowed") : "이번에는 확인하지 못했어요. 마이크를 눌러 다시 읽어 주세요.");
+      onNothing(!denied && !sent);
     }
   })();
 }
@@ -958,7 +916,7 @@ for (const type of ["contextmenu", "copy", "cut", "dragstart"]) document.querySe
 function displayQuestion() {
   $("sessionScope").textContent = sessionMeta.setName + " · " + sessionMeta.range;
   const w = queue[position];
-  question = { w, unknown: false, readChecked: false, readPass: false, readSkipped: false, answerChecked: false, answerPass: false, voiceRecognized: "", readMisses: 0, hearOnServer: false };
+  question = { w, unknown: false, readChecked: false, readPass: false, readSkipped: false, answerChecked: false, answerPass: false, voiceRecognized: "", readMisses: 0, readFails: 0, hearOnServer: false };
   startQuestionTimer();
   $("progressText").textContent = `${position + 1} / ${queue.length}`;
   $("scoreText").textContent = `정답 ${results.filter((x) => x.pass).length} · 오답 ${results.filter((x) => !x.pass).length}`;
@@ -993,36 +951,57 @@ function displayQuestion() {
   $("next").disabled = true;
   $("next").textContent = position + 1 === queue.length ? "결과 보기 →" : "다음 →";
   question.readSelf = false;
+  updateManualRead();
   if (!SPEECH && !canHearOnServer()) $("readFeedback").textContent = "이 브라우저에는 음성 인식이 없어요. 소리 내어 읽고 ‘소리 내어 읽었어요’를 누르거나 입력칸에 적어 채점해요.";
 }
-function setRead(pass, spoken, skipped = false, self = false, alike = false) {
+// ‘소리 내어 읽었어요’와 직접 입력은 마이크로 확인할 수 없을 때만 보인다: 음성 인식이 없는 기기이거나, 이 문제에서 두 번 말을 얻지 못했을 때.
+// 다른 말로 들려 ✕가 된 뒤에는 열지 않는다(틀리게 읽고 눌러 넘어가지 않게).
+function updateManualRead() {
+  const open = !(SPEECH || canHearOnServer()) || (question.readFails >= 2 && question.readMisses < 2);
+  $("parentConfirm").classList.toggle("hidden", !open);
+  $("readTyped").classList.toggle("hidden", !open);
+  return open;
+}
+function setRead(pass, spoken, skipped = false, self = false) {
   if (question.unknown) return;
   question.readChecked = true;
   question.readSelf = self;
   $("readInput").value = spoken || $("readInput").value;
   $("checkRead").disabled = pass || skipped;
   question.readPass = pass; question.readSkipped = skipped; question.voiceRecognized = spoken || "";
-  setFeedback($("readFeedback"), pass ? "good" : skipped ? "info" : "bad", skipped ? "말하기는 건너뛰었어요." : pass ? (self ? "✓ 소리 내어 읽었어요 (직접 확인)" : `✓ 영어 읽기 확인${spoken ? (alike ? " · 비슷하게 들렸어요: " : " · 인식: ") + spoken : ""}`) : `✕ 인식된 말: ${spoken || "(없음)"} · 다시 말하거나 ‘소리 내어 읽었어요’를 누르세요.`);
+  setFeedback($("readFeedback"), pass ? "good" : skipped ? "info" : "bad", skipped ? "말하기는 건너뛰었어요." : pass ? (self ? "✓ 소리 내어 읽었어요 (직접 확인)" : `✓ 영어 읽기 확인${spoken ? " · 인식: " + spoken : ""}`) : `✕ 인식된 말: ${spoken || "(없음)"} · ${CAN_SPEAK ? "🔊로 발음을 듣고 " : ""}다시 읽어 ✓를 받아 보세요.`);
   updateNext();
 }
-// 들린 말(후보 배열)로 읽기를 바로 채점한다. 기계가 잘못 들었을 수 있으므로 첫 번째 ✕는 ‘다시 읽기’로만 안내하고(다음 버튼은 그대로 잠김), 두 번째부터 ✕로 확정한다.
+// 들린 말로 읽기를 바로 채점한다. 기계가 잘못 들었을 수 있으므로 첫 번째 ✕는 ‘다시 읽기’로만 안내하고(다음 버튼은 그대로 잠김), 두 번째부터 ✕로 확정한다.
 function gradeReading(heard, byServer) {
   const best = pickHeard(heard, question.w);
-  if (best.pass) { setRead(true, best.text, false, false, best.score < 1); return; }
+  if (best.pass) { setRead(true, best.text); return; }
   question.readMisses++;
+  updateManualRead();
   if (question.readPass) { setFeedback($("readFeedback"), "good", "✓ 영어 읽기는 이미 확인했어요 · 이번에 인식된 말: " + best.text); return; }
   if (question.readMisses > 1) { setRead(false, best.text); return; }
-  $("readInput").value = best.text;
-  setFeedback($("readFeedback"), "bad", `인식된 말: ${best.text} · 잘못 들었을 수 있어요. 마이크를 눌러 한 번 더 읽어 보세요.${!byServer && canHearOnServer() ? " 이번에는 더 꼼꼼히 들을게요." : ""}`);
+  setFeedback($("readFeedback"), "bad", `인식된 말: ${best.text} · 이 단어로 들리지 않았어요. ${CAN_SPEAK ? "🔊로 발음을 듣고 " : ""}마이크를 눌러 한 번 더 읽어 보세요.${!byServer && canHearOnServer() ? " 이번에는 더 꼼꼼히 들을게요." : ""}`);
 }
 function listenReading() {
   if (!sessionRunning || !question.w || question.unknown) return;
   lastMicPressAt = Date.now();
   const target = question, out = $("readFeedback"), button = $("micEnglish");
   const heard = (byServer) => (list) => { if (question === target) gradeReading(list, byServer); };
-  const nothing = () => { target.hearOnServer = true; };
-  if (canHearOnServer() && (!SPEECH || target.hearOnServer || target.readMisses > 0 || browserHearFails >= 2)) startHearing(target.w, out, button, heard(true), nothing);
-  else startRecognition("en-US", out, button, heard(false), target.w, () => { browserHearFails++; nothing(); });
+  // 말을 얻지 못한 시도. 두 번이면 ‘소리 내어 읽었어요’가 열린다.
+  const nothing = () => {
+    if (question !== target) return;
+    target.hearOnServer = true; target.readFails++;
+    if (updateManualRead()) out.textContent += " 계속 안 되면 소리 내어 읽고 ‘소리 내어 읽었어요’를 누르세요.";
+  };
+  // 한쪽이 아예 안 되는 기기면 같은 터치에서 바로 다른 쪽으로 듣는다(둘 다 안 되면 거기서 끝난다).
+  const byBrowser = () => startRecognition("en-US", out, button, heard(false), target.w, (blocked) => {
+    browserHearFails = blocked ? 2 : browserHearFails + 1;
+    if (blocked && canHearOnServer() && question === target) byServer(); else nothing();
+  });
+  const byServer = () => startHearing(target.w, out, button, heard(true), (broken) => {
+    if (broken && SPEECH && browserHearFails < 2 && question === target) { recordBroken = true; byBrowser(); } else nothing();
+  });
+  if (canHearOnServer() && (!SPEECH || target.hearOnServer || target.readMisses > 0 || browserHearFails >= 2)) byServer(); else byBrowser();
 }
 function showAnswer() {
   const w = question.w, parent = $("answerReveal");
@@ -1120,7 +1099,7 @@ function updateNext() {
   if (question.answerChecked && mode === "read_meaning" && !question.unknown) {
     if (!question.readChecked) setFeedback($("readFeedback"), "info", question.answerPass ? "뜻은 맞았어요! 위에서 영어 읽기까지 확인하면 다음으로 넘어가요." : "위에서 영어 읽기도 확인해 주세요.");
     else if (question.answerPass && !question.readPass) {
-      setFeedback($("readFeedback"), "bad", "뜻은 맞았어요! 읽기가 ✕라서 이대로 넘어가면 오답이에요. 다시 읽거나 ‘소리 내어 읽었어요’를 누르세요.");
+      setFeedback($("readFeedback"), "bad", "뜻은 맞았어요! 읽기가 ✕라서 이대로 넘어가면 오답이에요. 마이크를 눌러 다시 읽어 ✓를 받아 보세요.");
       $("next").textContent = "읽기 ✕ · 오답으로 넘어가기 →";
     } else $("next").textContent = position + 1 === queue.length ? "결과 보기 →" : "다음 →"; // 다시 읽어 ✓가 되면 원래 문구로
   }
@@ -1506,7 +1485,7 @@ $("hearWord").addEventListener("click", speak);
 $("hearWord").addEventListener("mousedown", (e) => e.preventDefault()); // 답을 쓰던 입력칸의 초점(화면 키보드)을 뺏지 않는다
 $("parentConfirm").addEventListener("click", () => setRead(true, "", false, true));
 $("check").addEventListener("click", () => grade($("answerInput").value));
-$("checkRead").addEventListener("click", () => { stopRec(); const value = $("readInput").value.trim(); if (!value) { setFeedback($("readFeedback"), "bad", "영어 읽기 인식 결과를 먼저 입력하세요."); return; } const typed = pickHeard([value], question.w); setRead(typed.pass, value, false, false, typed.score < 1); });
+$("checkRead").addEventListener("click", () => { stopRec(); const value = $("readInput").value.trim(); if (!value) { setFeedback($("readFeedback"), "bad", "영어 읽기 인식 결과를 먼저 입력하세요."); return; } setRead(correctEn(value, question.w), value); });
 $("readInput").addEventListener("keydown", (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === "Enter") $("checkRead").click(); });
 $("next").addEventListener("click", advance);
 $("answerInput").addEventListener("keydown", (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === "Enter") { if (!$("check").disabled) grade($("answerInput").value); else if (!$("next").disabled) advance(); } });
