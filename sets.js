@@ -361,6 +361,30 @@ async function judgeMeaning(word, answer) {
 }
 judgeMeaning.available = () => Boolean(aiConfig()) && navigator.onLine !== false;
 
+// 영어 읽기 두 번째 시도: 녹음한 단어 하나(WAV base64)를 AI 서버의 음성 인식(POST /hear)에 보내 들린 말을 받는다(quiz.js startHearing).
+// 쓸 수 없는 서버(옛 Worker 404, 설정 전 503, 하루 한도 429)면 10분, 그 밖의 실패는 1분 동안 브라우저 음성 인식으로 돌아간다.
+const HEAR_TIMEOUT_MS = 12000;
+let hearBlockedUntil = 0;
+async function hearReading(en, audio, signal) {
+  const config = aiConfig();
+  if (!config) throw Error("AI 연결이 없습니다");
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  signal?.addEventListener("abort", stop);
+  const timer = setTimeout(stop, HEAR_TIMEOUT_MS);
+  try {
+    const result = await aiRequest(config, "/hear", { en, audio }, controller.signal);
+    return typeof result.text === "string" ? result.text.trim().slice(0, 200) : "";
+  } catch (e) {
+    if (!signal?.aborted) hearBlockedUntil = Date.now() + ([404, 429, 503].includes(e.status) ? 600000 : 60000);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+hearReading.available = () => Boolean(aiConfig()) && navigator.onLine !== false && Date.now() >= hearBlockedUntil;
+
 // ---- 설치·서비스워커 ----
 let installPrompt;
 window.addEventListener("beforeinstallprompt", (e) => {

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -12,13 +13,14 @@ import android.speech.tts.TextToSpeech
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
 /**
  * 웹앱의 SpeechRecognition(음성 인식)·speechSynthesis(발음 듣기)를 안드로이드 기본 음성 인식기·TTS로 연결한다.
- * JS 쪽 어댑터는 assets/bridge.js 에 있다. 이벤트는 window.__androidSpeechEvent({type, text|code}) 로 보낸다.
- *   type: "start" | "result"(text) | "error"(code: Web Speech API 오류 문자열) | "end"
+ * JS 쪽 어댑터는 assets/bridge.js 에 있다. 이벤트는 window.__androidSpeechEvent({type, texts, final|code}) 로 보낸다.
+ *   type: "start" | "result"(texts: 가능성 높은 순 후보, final: false 면 중간 결과) | "error"(code: Web Speech API 오류 문자열) | "end"
  */
 class SpeechBridge(
     private val activity: Activity,
@@ -26,21 +28,29 @@ class SpeechBridge(
     private val requestMic: () -> Unit,
 ) : RecognitionListener, TextToSpeech.OnInitListener {
     private var recognizer: SpeechRecognizer? = null
-    private var pendingLang: String? = null
+    private var pendingStart: Request? = null
     private var tts: TextToSpeech? = TextToSpeech(activity, this)
     private var ttsReady = false
     private var pendingSpeech: Triple<String, String, Float>? = null
+
+    /** 인식 요청 하나. hints 는 인식기가 우선할 단어(영어 읽기의 그 단어, Android 13+). */
+    private class Request(val lang: String, val max: Int, val partial: Boolean, val hints: ArrayList<String>)
 
     @JavascriptInterface
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(activity)
 
     @JavascriptInterface
-    fun start(lang: String) {
+    fun start(lang: String, optionsJson: String) {
+        val options = runCatching { JSONObject(optionsJson) }.getOrDefault(JSONObject())
+        val words = options.optJSONArray("hints")
+        val hints = ArrayList<String>()
+        for (i in 0 until minOf(words?.length() ?: 0, 10)) words?.optString(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { hints.add(it.take(80)) }
+        val request = Request(lang, options.optInt("max", 1).coerceIn(1, 10), options.optBoolean("partial", false), hints)
         activity.runOnUiThread {
             if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                pendingLang = lang
+                pendingStart = request
                 requestMic()
-            } else startInternal(lang)
+            } else startInternal(request)
         }
     }
 
@@ -79,16 +89,16 @@ class SpeechBridge(
 
     /** MainActivity 가 RECORD_AUDIO 권한 결과를 받으면 부른다. */
     fun onPermissionResult(granted: Boolean) {
-        val lang = pendingLang ?: return
-        pendingLang = null
-        if (granted) startInternal(lang)
+        val request = pendingStart ?: return
+        pendingStart = null
+        if (granted) startInternal(request)
         else {
             emit("error", "not-allowed")
             emit("end")
         }
     }
 
-    private fun startInternal(lang: String) {
+    private fun startInternal(request: Request) {
         if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
             emit("error", "service-not-allowed")
             emit("end")
@@ -98,17 +108,29 @@ class SpeechBridge(
         recognizer = SpeechRecognizer.createSpeechRecognizer(activity).also { it.setRecognitionListener(this) }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, request.lang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, request.lang)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, request.max)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, request.partial)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && request.hints.isNotEmpty())
+                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, request.hints)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, activity.packageName)
         }
         recognizer?.startListening(intent)
     }
 
-    private fun emit(type: String, value: String? = null) {
+    private fun emit(type: String, code: String? = null) {
         val json = JSONObject().put("type", type)
-        if (value != null) json.put(if (type == "result") "text" else "code", value)
+        if (code != null) json.put("code", code)
+        send(json)
+    }
+
+    private fun emitResults(bundle: Bundle?, isFinal: Boolean) {
+        val texts = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty().mapNotNull { it?.trim() }.filter { it.isNotEmpty() }
+        if (texts.isNotEmpty()) send(JSONObject().put("type", "result").put("texts", JSONArray(texts)).put("final", isFinal))
+    }
+
+    private fun send(json: JSONObject) {
         activity.runOnUiThread {
             webView.evaluateJavascript("window.__androidSpeechEvent && window.__androidSpeechEvent($json)", null)
         }
@@ -142,12 +164,11 @@ class SpeechBridge(
     }
 
     override fun onResults(results: Bundle?) {
-        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-        if (text.isNotEmpty()) emit("result", text)
+        emitResults(results, true)
         emit("end")
     }
 
-    override fun onPartialResults(partialResults: Bundle?) {}
+    override fun onPartialResults(partialResults: Bundle?) = emitResults(partialResults, false)
     override fun onEvent(eventType: Int, params: Bundle?) {}
 
     fun destroy() {
