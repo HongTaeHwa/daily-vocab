@@ -199,6 +199,18 @@ const { chromium } = require("playwright");
   await page.fill("#answerInput", await page.evaluate(() => question.w.ko.split(" · ")[0]));
   await page.click("#check");
   assert(grades().length === 2 && (await page.evaluate(() => question.answerPass === true)), "exact answer never asks the AI");
+  // 품사: 동사의 뜻을 명사형으로 쓰면 AI에게 묻지 않고 오답 + 바른 꼴 안내. 책에 명사만 있는데 ‘…하다’로 쓴 답은 AI가 정한다(걸러낸 허용 답안은 보내지 않는다)
+  await page.click("#next");
+  await page.evaluate(() => Object.assign(question.w, { ko: "선언하다 · 발표하다", aliases: ["선언하다", "선언"] }));
+  await page.fill("#answerInput", "선언");
+  await page.click("#check");
+  const partText = await page.textContent("#answerFeedback");
+  assert(grades().length === 2 && (await page.evaluate(() => question.answerPass === false)) && partText.includes("품사가 달라요") && partText.includes("‘선언하다’처럼 써야 해요"), "noun form of a verb is wrong without asking the AI: " + partText);
+  await page.evaluate(() => { Object.assign(question.w, { ko: "기부", aliases: ["기부하다", "기부금"] }); displayQuestion(); });
+  await page.fill("#answerInput", "기부하다");
+  await page.click("#check");
+  await page.waitForFunction(() => document.getElementById("answerFeedback").textContent.includes("AI 판정"));
+  assert(grades().length === 3 && grades()[2].body.aliases.join() === "기부금" && (await page.evaluate(() => question.answerPass === false)), "verb form of a noun goes to the AI without the mismatched alias: " + JSON.stringify(grades()[2]?.body));
 
   // 오류 안내: 접속 코드 오류, 서버 혼잡, 연결 실패 → 취소 → 설정 삭제
   await page.goto(url);

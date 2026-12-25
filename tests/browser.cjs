@@ -108,6 +108,46 @@ const { chromium } = require("playwright");
     ),
     "particle/compound leniency without losing strictness",
   );
+  // 품사: 책의 뜻이 동사·형용사면 명사형은 허용 답안에 있어도 오답, 명사면 ‘…하다’가 오답, 두 품사가 함께 적혀 있으면 둘 다 정답
+  const partFailures = await page.evaluate(() => {
+    // [책의 뜻, 허용 답안, 답, 기대] 기대: true 정답 / "꼴" 품사가 다르다는 안내 / false 그 밖의 오답(AI 2차 채점으로)
+    const cases = [
+      ["선언하다 · 발표하다", ["선언하다", "선언", "공표하다", "공표"], "선언하다", true],
+      ["선언하다 · 발표하다", ["선언하다", "선언", "공표하다", "공표"], "공표하다", true],
+      ["선언하다 · 발표하다", ["선언하다", "선언", "공표하다", "공표"], "선언", "선언하다"],
+      ["선언하다 · 발표하다", ["선언하다", "선언", "공표하다", "공표"], "공표", "공표하다"],
+      ["선언하다", ["선포"], "선포", false],
+      ["…을 선언하다", ["선언"], "선언", "…을 선언하다"],
+      ["(공식적으로, 널리) 선언하다", ["선언"], "선언", "(공식적으로 널리) 선언하다"],
+      ["선언(하다)", [], "선언", true],
+      ["선언(하다)", [], "선언하다", true],
+      ["선언하다 · 선언", ["발표", "발표하다"], "발표", true],
+      ["선언하다/선언", ["선언", "선언하다"], "선언", true],
+      ["제한하다 · 제한", ["한정", "한정하다"], "한정", true],
+      ["치다 · 파업", ["타격"], "타격", true],
+      ["행복한", ["행복", "행복하다"], "행복", "행복한"],
+      ["행복한", ["행복", "행복하다"], "행복하다", true],
+      ["조용히", ["조용"], "조용", "조용히"],
+      ["국가의", ["국가"], "국가", "국가의"],
+      ["돌보다", ["보살피다", "돌봄"], "돌봄", false],
+      ["기부", ["기부금", "기부하다"], "기부하다", "기부"],
+      ["기부", ["기부금", "기부하다"], "기부금", true],
+      ["선언", ["선포", "선언하다"], "선포", true],
+      ["바다", ["해양"], "해양", true],
+      ["무게", ["중량"], "몸무게", true],
+      ["적절한", ["알맞은"], "알맞은", true],
+    ];
+    return cases.filter(([ko, aliases, answer, want]) => (correctKo(answer, { ko, aliases }) || koOtherPart(answer, { ko, aliases }) || false) !== want).map((c) => JSON.stringify(c));
+  });
+  assert(partFailures.length === 0, "part of speech: " + partFailures.join(" / "));
+  // 기본 세트: 책에 적힌 뜻은 하나도 빠짐없이 정답이고, declare 의 허용 답안에 남아 있는 ‘선언’은 오답
+  assert(
+    await page.evaluate(() => {
+      const words = sets.find((s) => s.id === "day04").words, declare = words.find((w) => w.en === "declare");
+      return words.every((w) => w.ko.split(" · ").every((m) => correctKo(m, w))) && declare.aliases.includes("선언") && !correctKo("선언", declare) && correctKo("공표하다", declare);
+    }),
+    "printed meanings of the base set stay correct",
+  );
   // 영어 읽기 채점: 구·대문자·하이픈 단어도 인식되면 통과, 구의 일부만 말하면 아님
   assert(
     await page.evaluate(

@@ -350,7 +350,7 @@ async function judgeMeaning(word, answer) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), GRADE_TIMEOUT_MS);
   try {
-    const result = await aiRequest(config, "/grade", { en: word.en, ko: word.ko, aliases: word.aliases.slice(0, 30), answer: String(answer).slice(0, 100) }, controller.signal);
+    const result = await aiRequest(config, "/grade", { en: word.en, ko: word.ko, aliases: koAliases(word).slice(0, 30), answer: String(answer).slice(0, 100) }, controller.signal);
     if (typeof result?.accept !== "boolean") return null;
     return { accept: result.accept, reason: typeof result.reason === "string" ? result.reason.slice(0, 60) : "" };
   } catch {

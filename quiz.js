@@ -614,12 +614,52 @@ function normKo(s) {
   return stripKoPlaceholders(s).toLowerCase().normalize("NFKC").replace(/[\s\p{P}\p{S}]/gu, "")
     .replace(/(라는뜻입니다|라는뜻이에요|이라는뜻입니다|이에요|입니다|이라는뜻|뜻이에요|뜻입니다|뜻이야|거예요|겁니다)$/g, "");
 }
+// 뜻의 품사: 책의 뜻(w.ko)이 기준이다. 책에 동사·형용사만 있으면 명사형(선언하다 → 선언, 행복한 → 행복)은 오답이고, 명사만 있으면 ‘…하다’가 오답이다.
+// 두 가지가 함께 적힌 단어(추정하다 · 추정)는 둘 다 맞다. 허용 답안에는 예전에 AI가 넣은 명사형이 섞여 있어 채점할 때 거른다(docs/DESIGN.md 36절).
+const KO_NOUN_DA = /(?:바다|소다|판다|수다|캐나다|베란다|아젠다|어젠다|우간다|르완다)$/; // ‘다’로 끝나는 명사
+const KO_MODIFIER = "한|하는|된|되는|적인|스러운|로운|있는|없는";
+const KO_MODIFIER_END = new RegExp(`(?:${KO_MODIFIER})$`);
+const KO_NOUN_TO_VERB = new RegExp(`^(?:하다|되다|시키다|${KO_MODIFIER})$`); // 명사 뒤에 붙어 동사·형용사로 만드는 말
+const KO_NOUN_TO_OTHER = new RegExp(`^(?:${KO_MODIFIER}|의|하게|되게|적으로|스럽게|롭게|히)$`); // 형용사·부사로 만드는 말
+const isKoVerb = (s) => s.endsWith("다") && !KO_NOUN_DA.test(s); // 동사·형용사의 기본형
+const isKoPredicate = (s) => isKoVerb(s) || KO_MODIFIER_END.test(s);
+// 책의 뜻을 하나씩. 괄호 안의 쉼표에서는 나누지 않고, ‘선언(하다)’는 선언·선언하다 둘 다로 본다.
+function koMeanings(w) {
+  return String(w.ko || "").replace(/([^\s·,;|(]+)\((하다|되다|시키다|한)\)/g, "$1 · $1$2").replace(/\([^)]*\)|\[[^\]]*\]/g, (x) => x.replace(/[·,;|]\s*/g, " "))
+    .split(/[·,;|]/).map((s) => s.trim()).filter((s) => normKo(s));
+}
+// 책에 적힌 품사: noun(명사가 있음), verbsOnly(모두 ‘…다’). 받침 ㄴ·‘의/게/히’로 끝나는 말(드문, 국가의, 조용히)은 명사로 단정하지 않되,
+// 같은 말의 동사형이 함께 적혀 있으면(선언하다 · 선언) 명사다.
+function koParts(w) {
+  const printed = koMeanings(w).flatMap((m) => m.split("/")).map(normKo).filter(Boolean);
+  const noun = (s) => !isKoVerb(s) && (printed.some((t) => t.startsWith(s) && KO_NOUN_TO_VERB.test(t.slice(s.length))) ||
+    (!isKoPredicate(s) && !/[의게히]$/.test(s) && (s.charCodeAt(s.length - 1) - 0xac00) % 28 !== 4));
+  return { printed, noun: printed.some(noun), predicate: printed.some(isKoPredicate), verbsOnly: printed.length > 0 && printed.every(isKoVerb) };
+}
+// 뜻은 맞지만 품사가 다른 답이면 책에 맞는 꼴(‘선언’ → ‘선언하다’), 아니면 "".
+function koOtherPart(spoken, w) {
+  const ans = normKo(spoken), { printed, noun, predicate } = koParts(w);
+  if (!ans || printed.includes(ans)) return "";
+  if (!noun && (predicate || printed.some((s) => /[의게히]$/.test(s)))) {
+    return [...koMeanings(w), ...w.aliases].find((m) => {
+      const s = normKo(m);
+      return s.length > ans.length && s.startsWith(ans) && (isKoVerb(s) ? !isKoVerb(ans) : KO_NOUN_TO_OTHER.test(s.slice(ans.length)));
+    }) || "";
+  }
+  if (predicate) return "";
+  return koMeanings(w).find((m) => { const s = normKo(m); return ans.startsWith(s) && KO_NOUN_TO_VERB.test(ans.slice(s.length)); }) || "";
+}
+// 채점에 쓰는 허용 답안: 품사가 다른 것을 뺀다. 책의 뜻이 모두 동사면 ‘…다’로 끝나는 것만 남긴다(나머지는 AI 2차 채점이 본다).
+function koAliases(w) {
+  const { verbsOnly } = koParts(w);
+  return w.aliases.filter((a) => !koOtherPart(a, w) && !(verbsOnly && !isKoVerb(normKo(a))));
+}
 // 뜻 채점(기기 안): ① 뜻·허용 답안과 글자 그대로 같음 ② 답이 뜻으로 끝나는 짧은 합성어(몸무게 ↔ 무게, 두 글자 이내 차이).
 // 그래도 다르면 grade()가 AI 2차 채점(sets.js judgeMeaning)에 ‘같은 뜻인지’ 묻는다.
 function correctKo(spoken, w) {
   const ans = normKo(spoken);
   if (!ans) return false;
-  return [...w.aliases, ...w.ko.split(/[·,;|]/)].map(normKo).filter(Boolean)
+  return [...koAliases(w), ...koMeanings(w)].map(normKo).filter(Boolean)
     .some((x) => x === ans || (x.length >= 2 && ans.length > x.length && ans.length - x.length <= 2 && ans.endsWith(x)));
 }
 // 영어 읽기 채점: 그 단어로 들렸을 때만 통과한다. 인식기는 틀리게 읽어도 아는 단어로 고쳐 적는 일이 많아서(발음 평가가 아니다)
@@ -1045,27 +1085,31 @@ function grade(input, origin = "type") {
   $("answerInput").value = value; $("answerInput").disabled = true; $("check").disabled = true; $("micSpelling").disabled = true; $("penInput").disabled = true;
   $("unknown").disabled = true; $("micKorean").disabled = true;
   const pass = mode === "ko_en" ? normalizeSpelling(value) === normalizeSpelling(w.en) : correctKo(value, w);
+  const otherPart = !pass && mode !== "ko_en" ? koOtherPart(value, w) : "";
+  // 책의 뜻이 동사·형용사인데 명사형으로 쓴 답(선언하다 → 선언)은 기기에서 확실하므로 AI에게 묻지 않는다.
+  // 반대쪽(책에 명사만 있는데 ‘…하다’)은 책이 동사의 뜻을 명사로 적어 둔 것일 수 있어(declare: 선언) 영어 단어를 아는 AI가 정한다.
+  const nounForm = otherPart && normKo(otherPart).length > normKo(value).length;
   // 뜻이 글자 그대로는 다를 때만 AI에게 ‘같은 뜻인지’ 묻는다(sets.js judgeMeaning: AI 서버가 설정된 기기에서만, 실패하면 null → 오답 유지).
-  if (!pass && mode !== "ko_en" && typeof judgeMeaning === "function" && judgeMeaning.available()) {
+  if (!pass && !nounForm && mode !== "ko_en" && typeof judgeMeaning === "function" && judgeMeaning.available()) {
     const target = question;
     question.aiPending = true;
     setFeedback($("answerFeedback"), "info", `내 답${origin === "speech" ? "(음성)" : ""}: ${value} · 책의 뜻과 글자가 달라요. AI가 같은 뜻인지 확인하는 중…`);
     judgeMeaning(w, value).then((verdict) => {
       if (question !== target || !sessionRunning) return; // 그사이 쉬기·그만하기로 문제가 바뀌었으면 버린다
       question.aiPending = false;
-      finishGrade(pass, value, origin, verdict);
+      finishGrade(pass, value, origin, verdict, otherPart);
     });
     return;
   }
-  finishGrade(pass, value, origin, null);
+  finishGrade(pass, value, origin, null, otherPart);
 }
-// 채점 확정. verdict 는 AI 2차 채점 결과({accept, reason}) 또는 null(기기 채점만).
-function finishGrade(localPass, value, origin, verdict) {
+// 채점 확정. verdict 는 AI 2차 채점 결과({accept, reason}) 또는 null(기기 채점만). otherPart 는 품사가 다른 답일 때 책에 맞는 꼴.
+function finishGrade(localPass, value, origin, verdict, otherPart = "") {
   const w = question.w;
   const pass = localPass || verdict?.accept === true;
   question.answerChecked = true; question.answerPass = pass;
   if (!localPass && pass) { question.aiPass = true; sessionMeta.aiPass = (sessionMeta.aiPass || 0) + 1; learnAlias(w, value); }
-  const aiNote = verdict ? ` · AI 판정: ${verdict.reason || (pass ? "같은 뜻으로 인정" : "다른 뜻")}` : "";
+  const aiNote = verdict ? ` · AI 판정: ${verdict.reason || (pass ? "같은 뜻으로 인정" : "다른 뜻")}` : otherPart ? ` · 품사가 달라요. ‘${otherPart}’처럼 써야 해요` : "";
   setFeedback($("answerFeedback"), pass ? "good" : "bad", `${pass ? "✓ 정답!" : "✕ 아쉬워요"} · 내 답${origin === "speech" ? "(음성)" : ""}: ${value}${aiNote}${!pass ? " · 아래 정답을 확인하세요." : ""}${!pass && mode === "ko_en" ? " · 틀린 위치: " + Array.from(w.en).map((c, i) => (normalizeSpelling(value)[i] === c ? "✓" : c)).join(" ") + (value.length > w.en.length ? " (추가 글자 있음)" : "") : ""}`);
   showAnswer(); updateNext();
   if (!$("next").disabled) $("next").focus({ preventScroll: true });

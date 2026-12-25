@@ -145,6 +145,7 @@ const { pathToFileURL } = require("url");
   assert.equal(sent.output_config.format.type, "json_schema");
   assert.equal(sent.output_config.format.schema.additionalProperties, false);
   assert(sent.system.includes("aliases"));
+  assert(sent.system.includes("Keep the part of speech") && !sent.system.includes("stem forms"), "photo aliases keep the part of speech");
   assert(sent.output_config.format.schema.properties.words.items.properties.ipa, "schema has ipa");
   assert(sent.output_config.format.schema.properties.words.items.required.includes("generated"), "schema requires generated");
   assert(sent.system.includes("generated") && sent.system.includes("no Korean meaning"), "prompt covers english-only pages");
@@ -204,6 +205,7 @@ const { pathToFileURL } = require("url");
   assert.equal(calls.length, 1, "one upstream call per define request");
   const defineSent = calls[0].body;
   assert(defineSent.system.includes("dictionary"), "dictionary prompt");
+  assert(defineSent.system.includes("Keep the part of speech") && !defineSent.system.includes("stem forms"), "dictionary aliases keep the part of speech");
   assert.equal(
     defineSent.messages[0].content,
     "다음 영어 단어들의 뜻·발음·허용 답안을 JSON으로 만드세요.\n1. apple\n2. give up\n3. zzz",
@@ -326,6 +328,7 @@ const { pathToFileURL } = require("url");
   assert.equal(calls[0].headers["anthropic-beta"], undefined, "haiku: no fallback beta header");
   assert.equal(gradeSent.thinking, undefined);
   assert(gradeSent.system.includes("vocabulary quiz"), "grade prompt");
+  assert(gradeSent.system.includes("part of speech must match") && gradeSent.system.includes("선언") && !gradeSent.system.includes("수정 vs 수정하다"), "grade prompt separates nouns from verbs");
   assert.equal(gradeSent.messages[0].content, "영어 단어: weight\n교재의 뜻: 무게\n이미 정답으로 인정하는 답: 무게, 중량\n학생의 답: 몸무게", "grade user message: " + gradeSent.messages[0].content);
   assert.deepEqual(gradeSent.output_config.format.schema.required, ["accept", "reason"]);
   await worker.fetch(req("/grade", { body: { en: "weight", ko: "무게", answer: "몸무게" } }), { ...env, GRADE_MODEL: "claude-sonnet-5-5" });
@@ -373,6 +376,7 @@ const { pathToFileURL } = require("url");
   const lookupSent = calls[0].body;
   assert.equal(lookupSent.model, "claude-sonnet-5-5", "lookup uses sonnet by default");
   assert.equal(lookupSent.fallbacks, "default", "sonnet keeps fallbacks");
+  assert(lookupSent.system.includes("Keep the part of speech") && !lookupSent.system.includes("stem forms"), "lookup aliases keep the part of speech");
   assert(lookupSent.system.includes("dictionary") && lookupSent.messages[0].content === "단어: weight", "lookup prompt: " + lookupSent.messages[0].content);
   assert(lookupSent.output_config.format.schema.required.includes("examples") && lookupSent.output_config.effort === "low", "lookup schema/effort");
   upstream = lookupJson({ found: false, english: "recieve", suggestion: "receive", pos: "", korean: "", ipa: "", aliases: [], examples: [], similar: [], note: "" });
@@ -858,6 +862,7 @@ const { pathToFileURL } = require("url");
   assert.equal(anthropicCalls.length, 1, "one Claude call when candidates suffice");
   assert.equal(anthropicCalls[0].model, "claude-sonnet-5-5", "daily model default");
   assert(anthropicCalls[0].system.includes("daily English vocabulary quiz"), "daily prompt");
+  assert(anthropicCalls[0].system.includes("Keep the part of speech") && !anthropicCalls[0].system.includes("stem forms"), "daily aliases keep the part of speech");
   assert.equal(anthropicCalls[0].output_config.format.type, "json_schema");
   const sentContent = anthropicCalls[0].messages[0].content;
   assert(
