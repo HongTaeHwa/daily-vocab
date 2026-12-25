@@ -310,9 +310,9 @@ body.in-quiz main{padding-bottom:30px}
      <button type="button" class="btn mic" id="micEnglish">🎙️ 영어로 말하기</button>
      <button type="button" class="btn soft" id="parentConfirm">보호자 확인</button>
     </div>
-    <div class="read-input"><input type="text" id="readInput" lang="en" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="인식된 영어 (키보드 🎤도 가능)" aria-label="영어 읽기 인식 결과 입력" /><button type="button" class="btn outline" id="checkRead">읽기 채점</button></div>
+    <div class="read-input" id="readTyped"><input type="text" id="readInput" lang="en" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="인식된 영어 (키보드 🎤도 가능)" aria-label="영어 읽기 인식 결과 입력" /><button type="button" class="btn outline" id="checkRead">읽기 채점</button></div>
     <div id="readFeedback" class="feedback info" aria-live="polite">아직 읽기 확인 전</div>
-    <details class="help"><summary>마이크가 안 될 때</summary>위 입력칸을 터치하고 <b>휴대폰 키보드의 🎤</b>로 영어 단어를 말한 뒤 <b>읽기 채점</b>을 누르세요. 음성이 계속 안 되면 설정 → 마이크 점검을 보거나 <b>소리 내어 읽었어요</b>를 눌러 넘어가세요.</details>
+    <details class="help"><summary>마이크가 안 될 때</summary>마이크 가까이에서 다시 눌러 읽어 보세요. 두 번 들리지 않으면 입력칸과 <b>소리 내어 읽었어요</b> 버튼이 나타나요. 입력칸을 터치하고 <b>휴대폰 키보드의 🎤</b>로 말한 뒤 <b>읽기 채점</b>을 눌러도 돼요. 계속 안 되면 설정 → 마이크 점검을 보세요.</details>
   </div>
   <div id="answerStep" class="step">
     <h3 id="answerTitle">2. 한국어 뜻 말하기</h3>
@@ -509,7 +509,7 @@ body.in-quiz main{padding-bottom:30px}
   </div>
   <div class="card">
     <h2 class="section-title">ℹ️ 앱 정보</h2>
-    <div id="appStatus" role="status" class="muted">버전 20261018-39 · 화면을 준비하는 중…</div>
+    <div id="appStatus" role="status" class="muted">버전 20261018-40 · 화면을 준비하는 중…</div>
     <div class="actionbar"><button type="button" class="btn outline" id="refreshApp">새 버전 불러오기</button><button type="button" class="btn outline" id="checkApp">앱 점검</button></div>
     <p class="muted">정답 비교는 책의 대표 뜻과 허용 답안을 사용합니다. 한글 참고 발음은 참고용이며 실제 발음은 시험 화면에서 단어 옆의 🔊를 눌러 들어 보세요.</p>
   </div>
@@ -525,7 +525,7 @@ body.in-quiz main{padding-bottom:30px}
 <div id="globalNotice" class="global-notice hidden" role="alert"></div>
 <script>
 (function () {
-  var release = '20261018-39';
+  var release = '20261018-40';
   window.vocabRelease = release; // 자동 새 버전 확인(shared.js autoUpdate)·보호자에게 보내는 기기 정보가 읽는다
   var ready = false;
   var lastError = '';
@@ -563,10 +563,10 @@ body.in-quiz main{padding-bottom:30px}
   setTimeout(function () { if (!ready && !lastError) report('화면 초기화가 완료되지 않았습니다. 설정 → 새 버전 불러오기를 눌러 주세요.', true); }, 10000);
 })();
 </script>
-<script src="./shared.js?v=20261018-39" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./quiz.js?v=20261018-39" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./family.js?v=20261018-39" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./editor.js?v=20261018-39" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./sets.js?v=20261018-39" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./shared.js?v=20261018-40" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./quiz.js?v=20261018-40" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./family.js?v=20261018-40" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./editor.js?v=20261018-40" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./sets.js?v=20261018-40" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
 </body>
 </html>
