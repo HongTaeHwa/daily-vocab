@@ -5,19 +5,25 @@
   if (!window.AndroidSpeech || window.__dailyVocabBridge) return;
   window.__dailyVocabBridge = true;
 
-  // ---- 음성 인식: SpeechRecognition 의 부분 집합(lang, start/stop/abort, onstart/onresult/onerror/onend) ----
+  // ---- 음성 인식: SpeechRecognition 의 부분 집합(lang, interimResults, maxAlternatives, start/stop/abort, onstart/onresult/onerror/onend) ----
+  // hintWords 는 이 앱에만 있는 속성이다(quiz.js 영어 읽기가 읽을 단어를 넣는다): 안드로이드 13+ 인식기에 ‘이 단어일 것’이라고 알려 준다.
   function AndroidSpeechRecognition() {
     this.lang = "en-US";
     this.continuous = false;
     this.interimResults = false;
     this.maxAlternatives = 1;
+    this.hintWords = [];
     this.onstart = this.onresult = this.onerror = this.onend = null;
   }
   AndroidSpeechRecognition.active = null;
   AndroidSpeechRecognition.prototype.start = function () {
     if (AndroidSpeechRecognition.active) throw new DOMException("recognition already started", "InvalidStateError");
     AndroidSpeechRecognition.active = this;
-    window.AndroidSpeech.start(String(this.lang || "en-US"));
+    window.AndroidSpeech.start(String(this.lang || "en-US"), JSON.stringify({
+      max: Number(this.maxAlternatives) || 1,
+      partial: Boolean(this.interimResults),
+      hints: [].concat(this.hintWords || []).map(String),
+    }));
   };
   AndroidSpeechRecognition.prototype.stop = function () {
     if (AndroidSpeechRecognition.active === this) window.AndroidSpeech.stop();
@@ -31,9 +37,9 @@
     if (e.type === "start") {
       if (rec.onstart) rec.onstart({ type: "start" });
     } else if (e.type === "result") {
-      var alternative = { transcript: String(e.text || ""), confidence: 1 };
-      var result = [alternative];
-      result.isFinal = true;
+      var result = (e.texts || []).map(function (text) { return { transcript: String(text), confidence: 1 }; });
+      if (!result.length) return;
+      result.isFinal = e.final !== false;
       result.item = function (i) { return this[i]; };
       var results = [result];
       results.item = function (i) { return this[i]; };

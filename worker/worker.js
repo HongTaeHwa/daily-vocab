@@ -7,6 +7,8 @@
 //   POST /recognize  헤더 X-App-Passcode, JSON {image, mediaType} → { words:[{number,en,ko,ipa,aliases,generated}], note, model, usage }
 //                    사진에 뜻이 인쇄되어 있지 않은 단어(영어만 있는 목록·시험지)는 AI가 사전처럼 뜻·발음을 채우고 generated:true 로 표시한다.
 //   POST /define     헤더 X-App-Passcode, JSON {words:["apple",…]} → { words:[{en,ko,ipa,aliases}], note, model, usage }  (AI 사전: 최대 60개)
+//   POST /hear       헤더 X-App-Passcode, JSON {en, audio: WAV 16kHz 모노 16비트 base64} → { text, model }  (영어 읽기 듣기: Workers AI Whisper,
+//                    무료 한도 안에서 하루 400번까지, 녹음은 저장·로그하지 않는다)
 //   GET  /diag       (비밀값 사용 안 함) 이 Worker 위치에서 Anthropic이 요청을 받는지 확인
 //   POST /sync       헤더 X-App-Passcode(가족 또는 보호자 코드), JSON {child:{id,name}, records:[…], sets:[…]} → { ok, stored, trimmed, syncedAt }
 //                    아이 기기가 시험 기록(점수·틀린 단어·세트 이름)을 가족 기록함(FamilyStore)에 보낸다.
@@ -45,7 +47,7 @@
 // 비밀값: ANTHROPIC_API_KEY, APP_PASSCODE, PARENT_PASSCODE(선택: 보호자 폰에서 아이들 기록 보기), VAPID_PRIVATE_KEY(선택: 알림)   (wrangler secret put ...)
 // 변수:   CLAUDE_MODEL(기본 claude-opus-5-5), DAILY_MODEL(오늘의 단어 생성, 기본 claude-sonnet-5-5), ALLOWED_ORIGINS(쉼표 구분), ANTHROPIC_WORKSPACE_ID(선택),
 //         VAPID_PUBLIC_KEY·VAPID_SUBJECT(알림, npm run vapid 로 만든 공개 키)   (wrangler.jsonc vars)
-// 바인딩: RATE_LIMITER(선택, ratelimits), RELAY(Durable Object, 아래 참고), FAMILY(Durable Object FamilyStore: 가족 기록함)
+// 바인딩: AI(선택, Workers AI: 영어 읽기 듣기 /hear, 없으면 503), RATE_LIMITER(선택, ratelimits), RELAY(Durable Object, 아래 참고), FAMILY(Durable Object FamilyStore: 가족 기록함)
 //
 // 왜 Durable Object를 거치나: 한국에서 온 요청은 Cloudflare 홍콩(HKG) 데이터센터에서 실행될 때가 있는데,
 // Anthropic은 홍콩발 요청을 403 "Request not allowed"로 거절한다. 그래서 Anthropic 호출만 북미에 고정된
@@ -609,6 +611,7 @@ export class FamilyStore {
     const readBody = () => request.json().catch(() => ({}));
     if (url.pathname === "/sync" && method === "POST") return this.sync(await request.json());
     if (url.pathname === "/cron" && method === "POST") return this.cron(await readBody());
+    if (url.pathname === "/hear-count" && method === "POST") return this.countHearing();
     if (url.pathname === "/join" && method === "POST") return this.join(await readBody());
     if (CHILDREN_PATH.test(url.pathname) && method === "POST") return this.createChild(await readBody());
     const action = CHILD_ACTION_PATH.exec(url.pathname);
@@ -654,6 +657,15 @@ export class FamilyStore {
     if (match && method === "GET") return match[1] ? this.child(match[1], url.searchParams) : this.summary(url.searchParams);
     if (match && match[1] && method === "DELETE") return this.remove(match[1]);
     return json(404, { error: "not_found", message: "지원하지 않는 요청입니다." });
+  }
+  // 서버로 듣기(/hear)의 하루 횟수. 무료 한도가 바뀌는 시각(UTC 0시)에 맞춰 센다. 키는 하나뿐이라 쌓이지 않는다.
+  async countHearing() {
+    const date = new Date().toISOString().slice(0, 10);
+    const saved = await this.storage.get("hear");
+    const count = saved?.date === date ? saved.count : 0;
+    if (count >= HEAR_DAILY_MAX) return json(429, { error: "hear_limit" });
+    await this.storage.put("hear", { date, count: count + 1 });
+    return json(200, { count: count + 1 });
   }
   recordPrefix(childId) {
     return "rec:" + childId + ":";
@@ -2640,6 +2652,58 @@ async function gradeAnswer(request, env, cors) {
   }, cors);
 }
 
+// 영어 읽기 듣기: POST /hear {en, audio} → {text, model}. audio 는 앱이 녹음한 단어 하나(WAV 16kHz 모노 16비트, base64).
+// 앱은 브라우저 음성 인식이 못 알아들었을 때만 부르고, 맞는지는 앱(quiz.js readScore)이 판단한다. 읽을 단어는 인식 힌트로만 쓴다.
+// Cloudflare Workers AI 의 무료 한도(하루 10,000 뉴런, 이 모델은 1분에 46.63 뉴런) 안에서만 쓰도록 하루 횟수를 센다(FamilyStore.countHearing).
+// 한 번을 30초로 넉넉히 쳐도 400번 = 9,326 뉴런이라 유료 요금제에서도 추가 요금이 생기지 않는다. 녹음은 저장하지도 로그에 남기지도 않는다.
+const HEAR_MODEL = "@cf/openai/whisper-large-v3-turbo";
+const HEAR_DAILY_MAX = 400;
+const HEAR_MAX_SECONDS = 8;
+const HEAR_TIMEOUT = 10_000;
+// 앱이 만드는 WAV 만 받는다(길이를 정확히 알 수 있어야 한도를 지킨다). 맞지 않으면 0.
+function wavSeconds(audio) {
+  if (typeof audio !== "string" || audio.length > Math.ceil((44 + HEAR_MAX_SECONDS * 32000) / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(audio)) return 0;
+  let bytes;
+  try {
+    bytes = Uint8Array.from(atob(audio), (ch) => ch.charCodeAt(0));
+  } catch {
+    return 0;
+  }
+  if (bytes.length <= 44) return 0;
+  const view = new DataView(bytes.buffer);
+  const tag = (at) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  const pcm = view.getUint16(20, true) === 1 && view.getUint16(22, true) === 1 && view.getUint32(24, true) === 16000 && view.getUint16(34, true) === 16;
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE" || tag(36) !== "data" || !pcm || view.getUint32(40, true) !== bytes.length - 44) return 0;
+  return (bytes.length - 44) / 32000;
+}
+async function hearReading(request, env, cors) {
+  if (!env.AI || !env.FAMILY) return json(503, { error: "hear_unconfigured", message: "음성 인식 서버가 아직 준비되지 않았습니다." }, cors);
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json(400, { error: "bad_request", message: "JSON 본문이 필요합니다." }, cors);
+  }
+  const en = clean(body?.en).replace(/\s+/g, " ").slice(0, 80);
+  if (!/^[A-Za-z][^<>{}\r\n]*$/.test(en)) return json(400, { error: "bad_request", message: "en(읽을 영어 단어)이 필요합니다." }, cors);
+  if (wavSeconds(body?.audio) < 0.1) return json(400, { error: "bad_request", message: "audio 는 8초 이하의 WAV(16kHz 모노 16비트) base64 여야 합니다." }, cors);
+  const counted = await env.FAMILY.get(env.FAMILY.idFromName("family")).fetch("https://family.internal/hear-count", { method: "POST" });
+  if (!counted.ok) return json(429, { error: "hear_limit", message: "오늘 꼼꼼히 듣기를 다 썼습니다. 내일 다시 쓸 수 있어요." }, cors);
+  let timer;
+  try {
+    const result = await Promise.race([
+      env.AI.run(HEAR_MODEL, { audio: body.audio, task: "transcribe", language: "en", vad_filter: true, initial_prompt: `English vocabulary word: ${en}.` }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error("timeout")), HEAR_TIMEOUT); }),
+    ]);
+    return json(200, { text: clean(result?.text).slice(0, 200), model: HEAR_MODEL }, cors);
+  } catch (e) {
+    console.error("hear_failed", e?.name || "", String(e?.message || "").slice(0, 200)); // 무료 요금제의 하루 한도를 넘으면 여기로 온다(요금은 없음)
+    return json(502, { error: "hear_failed", message: "음성을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요." }, cors);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // 비밀값 없이 Anthropic이 이 Worker의 요청을 받는지 본다. 정상이면 401(invalid x-api-key), 지역 차단이면 403.
 async function diag(request, env, cors) {
   const r = await upstreamFetch(
@@ -2694,7 +2758,7 @@ export default {
       (SETTINGS_PATH.test(path) && request.method === "GET") ||
       (RECORDS_PATH.test(path) && request.method === "GET") ||
       (PUSH_PATH.test(path) && request.method === (path === "/push/key" ? "GET" : "POST"));
-    const aiRoute = request.method === "POST" && ["/ping", "/recognize", "/define", "/grade", "/lookup", "/tutor"].includes(path);
+    const aiRoute = request.method === "POST" && ["/ping", "/recognize", "/define", "/grade", "/lookup", "/tutor", "/hear"].includes(path);
     if (!familyRoute && !aiRoute)
       return json(404, { error: "not_found", message: "지원하지 않는 요청입니다." }, cors);
     const origin = request.headers.get("Origin");
@@ -2723,6 +2787,7 @@ export default {
     if (path === "/grade") return gradeAnswer(request, env, cors);
     if (path === "/lookup") return lookupWord(request, env, cors);
     if (path === "/tutor") return tutorHelp(request, env, cors);
+    if (path === "/hear") return hearReading(request, env, cors);
     return recognize(request, env, model, cors);
   },
 };

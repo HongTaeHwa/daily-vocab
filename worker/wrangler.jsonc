@@ -32,6 +32,9 @@
     { "tag": "v1", "new_sqlite_classes": ["AnthropicRelay"] },
     { "tag": "v2", "new_sqlite_classes": ["FamilyStore"] }
   ],
+  // AI: Cloudflare Workers AI. 영어 읽기를 브라우저가 못 알아들었을 때 서버가 듣는다(worker.js 의 /hear, Whisper).
+  // 무료 한도(하루 10,000 뉴런) 안에서만 쓰도록 worker.js 가 하루 400번으로 막는다. 비밀값은 필요 없다.
+  "ai": { "binding": "AI" },
   // 오늘의 단어: 매시 0분(UTC)에 scheduled()가 실행되어 한국 시각 기준 계획 시각이 지난 아이의 그날 단어를 만든다.
   // 같은 크론이 알림도 보낸다: 공부 리마인더(아이별 remindHour)·저녁 요약(보호자 기기별 summaryHour).
   "triggers": { "crons": ["0 * * * *"] },

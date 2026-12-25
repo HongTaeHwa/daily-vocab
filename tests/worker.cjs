@@ -233,6 +233,70 @@ const { pathToFileURL } = require("url");
   assert(limiter.keys[0].startsWith("/define:"), "define has its own rate-limit bucket");
 
   // grade (2차 채점): 검증, 라우팅, 기본 haiku 모델(fallbacks 없음), 프롬프트, 판정 전달, GRADE_MODEL
+  // ---- 영어 읽기 듣기 /hear (Workers AI) ----
+  {
+    const wav = (seconds, { rate = 16000, channels = 1, bits = 16 } = {}) => {
+      const n = Math.round(seconds * 16000) * 2, b = Buffer.alloc(44 + n);
+      b.write("RIFF", 0); b.writeUInt32LE(36 + n, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(channels, 22);
+      b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(bits, 34); b.write("data", 36); b.writeUInt32LE(n, 40);
+      return b.toString("base64");
+    };
+    const kept = new Map();
+    const hearStore = new FamilyStore({ storage: { get: async (k) => structuredClone(kept.get(k)), put: async (k, v) => void kept.set(k, structuredClone(v)) } }, {});
+    const runs = [];
+    let run = async () => ({ text: " Empathy. ", segments: [] });
+    const henv = {
+      ...env,
+      AI: { run: (model, input) => (runs.push({ model, input }), run()) },
+      FAMILY: { idFromName: (n) => n, get: () => ({ fetch: (u, init) => hearStore.fetch(new Request(u, init)) }) },
+    };
+    const hear = (body, e = henv, o = {}) => worker.fetch(req("/hear", { body, ...o }), e);
+    const before = calls.length;
+    res = await hear({ en: " empathy ", audio: wav(1) });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { text: "Empathy.", model: "@cf/openai/whisper-large-v3-turbo" });
+    assert.deepEqual({ ...runs[0].input, audio: 0 }, { audio: 0, task: "transcribe", language: "en", vad_filter: true, initial_prompt: "English vocabulary word: empathy." });
+    assert.equal(calls.length, before, "no Anthropic call for listening");
+    assert.deepEqual([...kept.keys()], ["hear"], "only a daily counter is stored");
+    assert.deepEqual(kept.get("hear"), { date: new Date().toISOString().slice(0, 10), count: 1 });
+    // 권한·메서드·검증: 하나도 AI 를 부르거나 횟수를 쓰지 않는다
+    assert.equal((await hear({ en: "a", audio: wav(1) }, henv, { passcode: "nope" })).status, 401);
+    assert.equal((await worker.fetch(new Request("https://ai.example.workers.dev/hear"), henv)).status, 404);
+    for (const body of [{}, { en: "empathy" }, { en: "공감", audio: wav(1) }, { en: "empathy", audio: "@@" }, { en: "empathy", audio: "AAAA" }, { en: "empathy", audio: wav(0.05) }, { en: "empathy", audio: wav(8.1) }, { en: "empathy", audio: wav(1, { rate: 8000 }) }, { en: "empathy", audio: wav(1, { channels: 2 }) }, { en: "empathy", audio: wav(1).slice(0, -8) }])
+      assert.equal((await hear(body)).status, 400, "bad hear body: " + JSON.stringify(body).slice(0, 80));
+    assert.equal((await worker.fetch(req("/hear", { raw: "nope" }), henv)).status, 400);
+    assert.equal(runs.length, 1);
+    assert.equal(kept.get("hear").count, 1);
+    assert.equal((await hear({ en: "look forward to", audio: wav(8) })).status, 200, "phrases and the longest clip");
+    // 바인딩이 없으면(재배포 전 설정) 503, 요청 제한 버킷
+    assert.equal((await hear({ en: "a", audio: wav(1) }, { ...henv, AI: undefined })).status, 503);
+    assert.equal((await hear({ en: "a", audio: wav(1) }, { ...henv, FAMILY: undefined })).status, 503, "no listening without the daily counter");
+    const hearLimiter = { keys: [], limit: async ({ key }) => (hearLimiter.keys.push(key), { success: false }) };
+    assert.equal((await hear({ en: "a", audio: wav(1) }, { ...henv, RATE_LIMITER: hearLimiter })).status, 429);
+    assert(hearLimiter.keys[0].startsWith("/hear:"));
+    // 실패(무료 한도 초과 포함)는 502 이고 녹음은 로그에 남지 않는다
+    const logged = [], consoleError = console.error;
+    console.error = (...a) => logged.push(a.join(" "));
+    run = async () => { throw Error("4006: you have used up your daily free allocation"); };
+    res = await hear({ en: "empathy", audio: wav(1) });
+    console.error = consoleError;
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).error, "hear_failed");
+    assert(logged.length === 1 && logged[0].length < 300 && !logged[0].includes(wav(1).slice(60, 100)), "no audio in logs");
+    // 하루 400번이면 AI 를 부르지 않는다. 날이 바뀌면 다시 센다
+    run = async () => ({ text: "" });
+    kept.set("hear", { ...kept.get("hear"), count: 399 });
+    assert.deepEqual((await (await hear({ en: "empathy", audio: wav(1) })).json()).text, "", "nothing heard is an empty text");
+    const used = runs.length;
+    res = await hear({ en: "empathy", audio: wav(1) });
+    assert.equal(res.status, 429);
+    assert.equal((await res.json()).error, "hear_limit");
+    assert.equal(runs.length, used, "the free allocation is never exceeded");
+    kept.set("hear", { date: "2020-01-01", count: 400 });
+    assert.equal((await hear({ en: "empathy", audio: wav(1) })).status, 200);
+    assert.equal(kept.get("hear").count, 1);
+  }
+
   res = await worker.fetch(req("/grade", { body: {} }), env);
   assert.equal(res.status, 400, "grade needs en/ko/answer");
   res = await worker.fetch(req("/grade", { body: { en: "weight", ko: "무게", answer: "  " } }), env);
@@ -1915,7 +1979,7 @@ const { pathToFileURL } = require("url");
   globalThis.fetch = dailyMock;
 
   console.log(
-    "PASS: worker CORS/origin/passcode/rate-limit/validation/sanitization/generated flag/define dictionary/grade judge/word lookup/tutor help/fallback retry/upstream error mapping/family store/detail window+record pages/daily words/child codes/set sync/parent exams/points (first score, actions, streak, redeem, adjust)/record restore/web push (key, subscriptions, VAPID JWT verified, aes128gcm decrypted, daily/exam/reminder/finish/summary, expiry cleanup)",
+    "PASS: worker CORS/origin/passcode/rate-limit/validation/sanitization/generated flag/define dictionary/grade judge/reading listener/word lookup/tutor help/fallback retry/upstream error mapping/family store/detail window+record pages/daily words/child codes/set sync/parent exams/points (first score, actions, streak, redeem, adjust)/record restore/web push (key, subscriptions, VAPID JWT verified, aes128gcm decrypted, daily/exam/reminder/finish/summary, expiry cleanup)",
   );
 })().catch((e) => {
   console.error(e);
