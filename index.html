@@ -198,6 +198,13 @@ button.chip{cursor:pointer;font:inherit;font-size:14px}button.chip:disabled{opac
 .lookup-word{font-size:28px;color:var(--navy);font-weight:900;overflow-wrap:anywhere}
 .lookup-meaning{font-size:18px;font-weight:700;margin:6px 0}
 .lookup-examples{margin:8px 0;padding-left:18px}.lookup-examples li{margin:6px 0}.lookup-examples small{display:block;color:var(--muted)}
+.lookup-back{margin-bottom:8px}
+.lookup-more{margin-top:10px}.lookup-more h3{margin:0;font-size:14px;color:var(--navy)}.lookup-more h3 small{font-weight:500;font-size:12px;color:var(--muted)}
+.ref-chip,.form-chip{display:inline-flex;align-items:baseline;gap:6px;min-height:40px;border-radius:999px;padding:7px 13px;font:inherit;font-size:15px;cursor:pointer;max-width:100%;text-align:left;overflow-wrap:anywhere}
+.ref-chip{background:#eef5ff;border:1px solid #bcd3f5;color:#174d9e}.ref-chip b{color:#174d9e}.ref-chip small{color:#526d90}
+.ref-chip.seen{background:#eefaf2;border-color:#b9e6cb}.ref-chip.seen b{color:#176847}
+.form-chip{background:#fff;border:1px solid var(--border);color:var(--navy)}.form-chip small{color:var(--muted)}
+.lookup-result.busy .ref-chip{opacity:.55;cursor:progress}
 .lookup-recent .lookup-row{border-top:1px solid var(--border);padding:10px 0}.lookup-recent .lookup-row:first-child{border-top:0}
 .lookup-row .row-main{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;cursor:pointer}.lookup-row .row-main strong{font-size:17px;color:var(--navy)}.lookup-row small{color:var(--muted)}
 .lookup-row details{margin-top:4px}.lookup-row summary{cursor:pointer;color:var(--blue);font-weight:700;font-size:13px}.lookup-row details p{margin:4px 0;font-size:14px}
@@ -404,11 +411,17 @@ body.in-quiz main{padding-bottom:30px}
     <div class="actionbar"><button type="button" class="btn mic" id="lookupMic">🎙️ 영어로 말하기</button></div>
     <div id="lookupStatus" class="feedback info" role="status">단어를 입력하거나 말해 보세요.</div>
     <div id="lookupResult" class="lookup-result hidden">
+      <button type="button" class="btn outline small lookup-back hidden" id="lookupBack"></button>
       <div class="row-between"><strong id="lookupWord" class="lookup-word"></strong><button type="button" class="btn outline small" id="lookupHear">🔊 발음 듣기</button></div>
       <p class="ipa" id="lookupIpa"></p>
       <p class="lookup-meaning" id="lookupMeaning"></p>
       <ul class="lookup-examples" id="lookupExamples"></ul>
-      <p class="muted" id="lookupSimilar"></p>
+      <!-- 변화형(누르면 발음)과 참고 단어(누르면 그 단어를 찾음). 칩은 sets.js renderLookupResult 가 만든다 -->
+      <div class="lookup-more hidden" id="lookupFormsBox"><h3>변화형 <small>누르면 발음을 들려줘요</small></h3><div class="chips" id="lookupForms"></div></div>
+      <div class="lookup-more hidden" id="lookupSimilarBox"><h3>비슷한 말</h3><div class="chips" id="lookupSimilar"></div></div>
+      <div class="lookup-more hidden" id="lookupOppositeBox"><h3>반대말</h3><div class="chips" id="lookupOpposite"></div></div>
+      <div class="lookup-more hidden" id="lookupFamilyBox"><h3>파생어</h3><div class="chips" id="lookupFamily"></div></div>
+      <p class="muted hidden" id="lookupRefsHelp">👆 단어를 누르면 그 단어를 찾아 주고, ‘찾아본 단어’ 세트에도 넣어요.</p>
       <p class="muted" id="lookupNote"></p>
       <div class="feedback good" id="lookupSaved" role="status"></div>
     </div>
@@ -509,7 +522,7 @@ body.in-quiz main{padding-bottom:30px}
   </div>
   <div class="card">
     <h2 class="section-title">ℹ️ 앱 정보</h2>
-    <div id="appStatus" role="status" class="muted">버전 20261018-41 · 화면을 준비하는 중…</div>
+    <div id="appStatus" role="status" class="muted">버전 20261018-42 · 화면을 준비하는 중…</div>
     <div class="actionbar"><button type="button" class="btn outline" id="refreshApp">새 버전 불러오기</button><button type="button" class="btn outline" id="checkApp">앱 점검</button></div>
     <p class="muted">정답 비교는 책의 대표 뜻과 허용 답안을 사용합니다. 한글 참고 발음은 참고용이며 실제 발음은 시험 화면에서 단어 옆의 🔊를 눌러 들어 보세요.</p>
   </div>
@@ -525,7 +538,7 @@ body.in-quiz main{padding-bottom:30px}
 <div id="globalNotice" class="global-notice hidden" role="alert"></div>
 <script>
 (function () {
-  var release = '20261018-41';
+  var release = '20261018-42';
   window.vocabRelease = release; // 자동 새 버전 확인(shared.js autoUpdate)·보호자에게 보내는 기기 정보가 읽는다
   var ready = false;
   var lastError = '';
@@ -563,10 +576,10 @@ body.in-quiz main{padding-bottom:30px}
   setTimeout(function () { if (!ready && !lastError) report('화면 초기화가 완료되지 않았습니다. 설정 → 새 버전 불러오기를 눌러 주세요.', true); }, 10000);
 })();
 </script>
-<script src="./shared.js?v=20261018-41" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./quiz.js?v=20261018-41" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./family.js?v=20261018-41" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./editor.js?v=20261018-41" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
-<script src="./sets.js?v=20261018-41" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./shared.js?v=20261018-42" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./quiz.js?v=20261018-42" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./family.js?v=20261018-42" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./editor.js?v=20261018-42" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
+<script src="./sets.js?v=20261018-42" onerror="document.getElementById('appStatus').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').textContent='화면 파일 다운로드 실패. 인터넷 연결 후 설정 → 새 버전 불러오기를 눌러 주세요.';document.getElementById('globalNotice').classList.remove('hidden')"></script>
 </body>
 </html>
