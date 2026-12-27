@@ -27,7 +27,7 @@ const { chromium } = require("playwright");
   };
   const requests = [];
   let mode = "ok";
-  let lookupMode = "new"; // "old" = 변화형·참고 단어가 없는 옛 Worker 의 /lookup 응답
+  let lookupMode = "new"; // "v1" = 변화형 풀이(of)를 모르는 Worker(변화형·참고 단어는 줌), "old" = 변화형·참고 단어도 없는 옛 Worker 의 /lookup 응답
   const reply = (route, status, body) =>
     route.fulfill({ status, headers: cors, contentType: "application/json", body: JSON.stringify(body) });
   await page.route(SERVER + "/**", async (route) => {
@@ -53,6 +53,7 @@ const { chromium } = require("playwright");
     }
     if (url.pathname === "/lookup") {
       // 단어 찾기 가짜 응답: weight·heavy·go·run 을 안다. recieve 는 철자 제안. lookupMode "old" = 변화형·참고 단어를 모르는 옛 Worker(similar 글자 목록만).
+      // 변화형(heavier·went)은 기본형(of)과 함께 오면 그 꼴 자체를 풀이하고, of 가 없거나 of 를 모르는 Worker("v1"·"old")면 진짜 사전처럼 기본형의 결과를 준다.
       const w = String(body.word || "").toLowerCase();
       const dict = {
         weight: { pos: "명사", ko: "무게 · 체중", ipa: "weɪt", aliases: ["무게", "체중"], examples: [{ en: "What is your weight?", ko: "네 몸무게는 얼마니?" }, { en: "The box has a heavy weight.", ko: "그 상자는 무겁다." }], forms: [], refs: [{ kind: "similar", en: "mass", ko: "질량" }, { kind: "family", en: "heavy", ko: "무거운" }, { kind: "family", en: "weigh", ko: "무게가 나가다" }] },
@@ -60,11 +61,21 @@ const { chromium } = require("playwright");
         go: { pos: "동사", ko: "가다", ipa: "ɡoʊ", aliases: ["가다"], examples: [{ en: "I go to school.", ko: "나는 학교에 간다." }], forms: [{ kind: "past", en: "went" }, { kind: "pp", en: "gone" }, { kind: "ing", en: "going" }, { kind: "third", en: "goes" }], refs: [{ kind: "opposite", en: "come", ko: "오다" }] },
         run: { pos: "동사", ko: "달리다", ipa: "rʌn", aliases: ["달리다"], examples: [], forms: [{ kind: "past", en: "ran" }], refs: [{ kind: "similar", en: "jog", ko: "조깅하다" }] },
       };
-      const found = dict[w];
+      const formDict = {
+        heavier: { base: "heavy", pos: "형용사", ko: "더 무거운", ipa: "ˈheviər", aliases: ["더 무거운"], examples: [{ en: "My bag is heavier than yours.", ko: "내 가방이 네 것보다 더 무겁다." }] },
+        went: { base: "go", pos: "동사", ko: "갔다", ipa: "went", aliases: ["갔다"], examples: [] },
+      };
+      const form = formDict[w];
+      if (form && body.of && lookupMode === "new") {
+        const { base, ...basic } = form;
+        return reply(route, 200, { found: true, en: body.word, suggestion: "", ...basic, similar: [], forms: [], refs: [], note: "", of: body.of, model: "claude-sonnet-5-5", usage: { input: 1, output: 1 } });
+      }
+      const head = dict[w] ? w : form ? form.base : w;
+      const found = dict[head];
       if (found) {
         const { forms, refs, ...basic } = found;
         const similar = refs.filter((r) => r.kind === "similar").map((r) => r.en);
-        return reply(route, 200, { found: true, en: w, suggestion: "", ...basic, similar, ...(lookupMode === "old" ? {} : { forms, refs }), note: "", model: "claude-sonnet-5-5", usage: { input: 1, output: 1 } });
+        return reply(route, 200, { found: true, en: head, suggestion: "", ...basic, similar, ...(lookupMode === "old" ? {} : { forms, refs }), note: "", model: "claude-sonnet-5-5", usage: { input: 1, output: 1 } });
       }
       return reply(route, 200, { found: false, en: w, suggestion: w === "recieve" ? "receive" : "", pos: "", ko: "", ipa: "", aliases: [], examples: [], similar: [], ...(lookupMode === "old" ? {} : { forms: [], refs: [] }), note: "", model: "claude-sonnet-5-5", usage: {} });
     }
@@ -237,7 +248,7 @@ const { chromium } = require("playwright");
   assert(lookupsReq().length === 1 && lookupsReq()[0].body.word === "Weight" && lookupsReq()[0].headers["x-app-passcode"] === PASSCODE, "lookup request: " + JSON.stringify(lookupsReq().map((l) => l.body)));
   assert((await page.textContent("#lookupWord")).includes("weight") && (await page.textContent("#lookupMeaning")) === "무게 · 체중" && (await page.textContent("#lookupIpa")).includes("weɪt") && (await page.$$eval("#lookupExamples li", (l) => l.length)) === 2 && (await page.textContent("#lookupSimilar")).includes("mass"), "lookup card contents");
   // 참고 단어 칩(뜻 포함)과 숨은 상자: weight 는 변화형·반대말이 없다
-  const chipTexts = (id) => page.$$eval(`#${id} button`, (list) => list.map((b) => b.textContent).join("|"));
+  const chipTexts = (id) => page.$$eval(`#${id} > *`, (list) => list.map((b) => b.textContent).join("|")); // 칩 하나 = 상자의 자식 하나(변화형 칩은 낱말 + 🔊)
   const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message + ": " + JSON.stringify(actual));
   same([await chipTexts("lookupSimilar"), await chipTexts("lookupFamily")], ["mass질량", "heavy무거운|weigh무게가 나가다"], "reference chips with glosses");
   assert((await page.isHidden("#lookupFormsBox")) && (await page.isHidden("#lookupOppositeBox")) && (await page.isVisible("#lookupFamilyBox")) && (await page.isVisible("#lookupRefsHelp")) && (await page.isHidden("#lookupBack")), "empty sections hidden, no back button on a typed lookup");
@@ -262,7 +273,7 @@ const { chromium } = require("playwright");
   assert((await page.isVisible("#home")) && (await page.textContent("#setSelect option:checked")).startsWith("찾아본 단어"), "quiz button selects the lookup set");
   assert((await page.evaluate(() => JSON.parse(localStorage.getItem("daily_vocab_lookups_v1")).length)) === 1, "lookups persisted on the device");
 
-  // 변화형·참고 단어: 칩을 누르면 그 단어를 찾아 ‘찾아본 단어’ 세트에 넣는다 → ‘← 앞 단어’·뒤로 가기 → 변화형은 발음 → 옛 저장 결과는 한 번 새로 받는다 → 옛 Worker
+  // 변화형·참고 단어: 칩을 누르면 그 단어를 찾아 ‘찾아본 단어’ 세트에 넣는다 → ‘← 앞 단어’·뒤로 가기 → 변화형의 🔊는 발음 → 변화형 낱말은 그 꼴의 뜻 화면 → 옛 저장 결과는 한 번 새로 받는다 → 옛 Worker
   await page.evaluate(() => {
     window.__spoken = [];
     Object.defineProperty(window, "speechSynthesis", { value: { speak: (u) => window.__spoken.push(u.text + "/" + u.lang), cancel() {}, getVoices: () => [] }, configurable: true });
@@ -281,8 +292,8 @@ const { chromium } = require("playwright");
   );
   assert((await page.textContent("#lookupSaved")).includes("2번으로 넣었어요") && (await page.evaluate(() => sets.find((x) => x.id === "lookup").words.map((w) => w.en).join())) === "weight,heavy", "chip word joins the lookup set (→ quizzes, daily words)");
   assert((await page.isVisible("#lookupBack")) && (await page.textContent("#lookupBack")) === "← weight" && (await page.textContent("#lookupCount")) === "2개", "back button names the previous word");
-  await page.click('#lookupForms .form-chip[data-say="heavier"]');
-  same([await page.evaluate(() => window.__spoken.splice(0)), lookupsReq().length, await page.textContent("#lookupWord")], [["heavier/en-US"], 3, "heavy (형용사)"], "a form chip speaks the form and stays on the word");
+  await page.click('#lookupForms .form-say[data-say="heavier"]');
+  same([await page.evaluate(() => window.__spoken.splice(0)), lookupsReq().length, await page.textContent("#lookupWord")], [["heavier/en-US"], 3, "heavy (형용사)"], "the speaker on a form chip speaks the form and stays on the word");
   await page.click("#lookupBack");
   await page.waitForFunction(() => document.getElementById("lookupWord").textContent.includes("weight"));
   assert(lookupsReq().length === 3 && (await page.isHidden("#lookupBack")) && (await page.isVisible("#lookup")) && (await page.inputValue("#lookupInput")) === "weight", "back button returns to the previous word without a request");
@@ -299,6 +310,26 @@ const { chromium } = require("playwright");
   await page.click('#lookupOpposite .ref-chip[data-word="light"]'); // 가짜 서버가 모르는 단어: 보던 단어는 그대로
   await page.waitForFunction(() => document.getElementById("lookupStatus").textContent.includes("찾지 못했어요"));
   assert(lookupsReq().length === 4 && (await page.isVisible("#lookupResult")) && (await page.textContent("#lookupWord")).includes("heavy") && (await page.evaluate(() => sets.find((x) => x.id === "lookup").words.length)) === 2, "unknown chip word keeps the current card, saves nothing");
+  // 변화형 낱말을 누르면 그 꼴의 뜻 화면으로: 기본형(of)을 함께 보내고, ‘heavy의 비교급’ + 기본형 칩, ‘찾아본 단어’ 세트에도 들어간다
+  await page.click('#lookupForms button.form-word[data-word="heavier"]');
+  await page.waitForFunction(() => document.getElementById("lookupWord").textContent.includes("heavier"));
+  same([lookupsReq().length, lookupsReq()[4].body], [5, { word: "heavier", of: "heavy" }], "a form word is looked up together with its base word");
+  same(
+    [await page.textContent("#lookupWord"), await page.textContent("#lookupMeaning"), await page.textContent("#lookupBaseTitle"), await chipTexts("lookupBase"), await page.isHidden("#lookupFormsBox"), await page.textContent("#lookupBack"), await page.inputValue("#lookupInput")],
+    ["heavier (형용사)", "더 무거운", "heavy의 비교급", "heavy무거운✓", true, "← heavy", "heavier"],
+    "form page: its own meaning, what it is a form of, a chip to the base word",
+  );
+  assert((await page.isVisible("#lookupRefsHelp")) && (await page.textContent("#lookupSaved")).includes("3번으로 넣었어요") && (await page.evaluate(() => sets.find((x) => x.id === "lookup").words.map((w) => w.en + ":" + w.ko).join())) === "weight:무게 · 체중,heavy:무거운,heavier:더 무거운", "form word joins the lookup set (→ quizzes, daily words)");
+  same(await page.evaluate(() => lookups.find((x) => x.en === "heavier").formOf), { en: "heavy", ko: "무거운", kinds: ["comparative"] }, "form word stored with its base word");
+  await page.click('#lookupBase .ref-chip[data-word="heavy"]'); // 기본형 칩: 찾아본 단어라 요청 없음
+  await page.waitForFunction(() => document.getElementById("lookupWord").textContent === "heavy (형용사)");
+  same([lookupsReq().length, await chipTexts("lookupForms"), await page.isHidden("#lookupBaseBox")], [5, "비교급heavier✓🔊|최상급heaviest🔊", true], "base chip returns to the base word; the looked-up form is marked");
+  await page.click('#lookupForms button.form-word[data-word="heavier"]'); // 이미 찾아본 꼴: 요청 없음
+  await page.waitForFunction(() => document.getElementById("lookupWord").textContent.includes("heavier"));
+  assert((await page.textContent("#lookupBaseTitle")) === "heavy의 비교급" && lookupsReq().length === 5, "stored form page shown without a request");
+  await page.goBack();
+  await page.waitForFunction(() => document.getElementById("lookupWord").textContent === "heavy (형용사)");
+  assert(lookupsReq().length === 5 && (await page.isVisible("#lookup")) && (await page.isHidden("#lookupBaseBox")), "browser back from a form page returns to the base word");
   // 이 기능 전에 저장된 결과(forms 없음): 다시 찾을 때 한 번 새로 받아 채운다
   await page.evaluate(() => {
     const old = (en, ko) => ({ en, ko, ipa: "", pos: "", aliases: [ko], examples: [], similar: ["move"], note: "", firstAt: "2026-12-01T00:00:00.000Z", lastAt: "2026-12-01T00:00:00.000Z", count: 1 });
@@ -308,22 +339,34 @@ const { chromium } = require("playwright");
   await page.fill("#lookupInput", "go");
   await page.click("#lookupGo");
   await page.waitForFunction(() => document.getElementById("lookupWord").textContent.includes("go"));
-  assert(lookupsReq().length === 5 && lookupsReq()[4].body.word === "go" && (await chipTexts("lookupForms")) === "과거형went🔊|과거분사gone🔊|현재분사(-ing)going🔊|3인칭 단수goes🔊" && (await chipTexts("lookupOpposite")) === "come오다" && (await page.isHidden("#lookupSimilarBox")), "old stored word refreshed once: " + (await chipTexts("lookupForms")));
+  assert(lookupsReq().length === 6 && lookupsReq()[5].body.word === "go" && (await chipTexts("lookupForms")) === "과거형went🔊|과거분사gone🔊|현재분사(-ing)going🔊|3인칭 단수goes🔊" && (await chipTexts("lookupOpposite")) === "come오다" && (await page.isHidden("#lookupSimilarBox")), "old stored word refreshed once: " + (await chipTexts("lookupForms")));
   assert(await page.evaluate(() => { const g = lookups.find((x) => x.en === "go"); return g.count === 2 && g.firstAt === "2026-12-01T00:00:00.000Z" && g.forms.length === 4 && g.refs.length === 1; }), "refreshed entry keeps its history");
   await page.fill("#lookupInput", "go");
   await page.click("#lookupGo");
   await page.waitForFunction(() => document.getElementById("lookupStatus").textContent.includes("전에 찾아본"));
-  assert(lookupsReq().length === 5, "refreshed word is served from the device afterwards");
+  assert(lookupsReq().length === 6, "refreshed word is served from the device afterwards");
+  // 변화형 풀이를 모르는 Worker(of 를 무시하고 기본형을 돌려줌): 저장하지 않고 발음만, 그 뒤로는 요청 없이 발음만
+  lookupMode = "v1";
+  await page.evaluate(() => window.__spoken.splice(0));
+  await page.click('#lookupForms button.form-word[data-word="went"]');
+  await page.waitForFunction(() => document.getElementById("lookupStatus").textContent.includes("발음을 들려줘요"));
+  same(
+    [lookupsReq().length, lookupsReq()[6].body, await page.textContent("#lookupWord"), await page.textContent("#lookupStatus"), await page.inputValue("#lookupInput"), await page.evaluate(() => window.__spoken.splice(0)), await page.evaluate(() => lookups.some((x) => x.en === "went") || sets.find((x) => x.id === "lookup").words.some((w) => w.en === "went"))],
+    [7, { word: "went", of: "go" }, "go (동사)", "‘go’의 과거형 ‘went’ — 발음을 들려줘요.", "go", ["went/en-US"], false],
+    "Worker without form pages: the form is only spoken, nothing saved",
+  );
+  await page.click('#lookupForms button.form-word[data-word="gone"]');
+  same([lookupsReq().length, await page.evaluate(() => window.__spoken.splice(0)), await page.textContent("#lookupWord")], [7, ["gone/en-US"], "go (동사)"], "Worker without form pages: later taps speak without a request");
   // 옛 Worker(응답에 forms·refs 없음): 비슷한 말만 칩으로(뜻 없이) 보이고, 같은 단어를 또 찾아도 다시 받지 않는다
   lookupMode = "old";
   await page.fill("#lookupInput", "run");
   await page.click("#lookupGo");
   await page.waitForFunction(() => document.getElementById("lookupWord").textContent.includes("run"));
-  assert(lookupsReq().length === 6 && (await chipTexts("lookupSimilar")) === "jog" && (await page.isHidden("#lookupFormsBox")) && (await page.isHidden("#lookupOppositeBox")), "old Worker: similar words only");
+  assert(lookupsReq().length === 8 && (await chipTexts("lookupSimilar")) === "jog" && (await page.isHidden("#lookupFormsBox")) && (await page.isHidden("#lookupOppositeBox")), "old Worker: similar words only");
   await page.fill("#lookupInput", "run");
   await page.click("#lookupGo");
   await page.waitForFunction(() => document.getElementById("lookupStatus").textContent.includes("전에 찾아본"));
-  assert(lookupsReq().length === 6 && (await page.evaluate(() => lookups.find((x) => x.en === "run").forms)) === undefined, "old Worker: no repeated requests for the same stored word");
+  assert(lookupsReq().length === 8 && (await page.evaluate(() => lookups.find((x) => x.en === "run").forms)) === undefined, "old Worker: no repeated requests for the same stored word");
   lookupMode = "new";
 
   // 📷 문제 물어보기: 사진 + 도움 종류 + 직접 질문 → /tutor → 요약·풀이·어법·내 답 확인, 정답은 접힘, 단어 후보 → 찾아본 단어 세트, 질문 기록
@@ -343,7 +386,7 @@ const { chromium } = require("playwright");
   assert((await page.$$eval("#tutorWords button.chip", (b) => b.length)) === 2, "word candidates as chips");
   await page.locator('#tutorWords button.chip:has-text("gauge")').evaluate((b) => b.click()); // 고정 하단 탭 바에 가려질 수 있어 직접 클릭
   assert(await page.evaluate(() => sets.find((x) => x.id === "lookup").words.some((w) => w.en === "gauge")), "candidate added to the lookup set");
-  assert((await page.isDisabled('#tutorWords button.chip:has-text("gauge")')) && (await page.textContent("#lookupCount")) === "5개", "chip marked and lookup count updated");
+  assert((await page.isDisabled('#tutorWords button.chip:has-text("gauge")')) && (await page.textContent("#lookupCount")) === "6개", "chip marked and lookup count updated");
   assert((await page.textContent("#tutorCount")) === "1개" && (await page.textContent("#tutorHistory")).includes("1번 3)") && (await page.textContent("#tutorHistory")).includes("내 답 확인"), "tutor history");
   assert((await page.evaluate(() => JSON.parse(localStorage.getItem("daily_vocab_tutor_v1")).length)) === 1 && (await page.isDisabled("#tutorCancel")) && !(await page.isDisabled("#tutorAsk")), "tutor history persisted, buttons reset");
   await page.click("#tabHome");

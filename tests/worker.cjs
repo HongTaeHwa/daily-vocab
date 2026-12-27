@@ -416,6 +416,31 @@ const { pathToFileURL } = require("url");
   upstream = lookupJson({ found: true, english: "apple", suggestion: "", pos: "명사", korean: "사과", ipa: "", aliases: [], examples: [], similar: ["fruit"], note: "" });
   looked = await (await worker.fetch(req("/lookup", { body: { word: "apple" } }), env)).json();
   assert.deepEqual([looked.forms, looked.similar, looked.refs], [[], ["fruit"], [{ kind: "similar", en: "fruit", ko: "" }]], "plain similar list still read");
+  // 변화형 풀이(of = 기본형): 기본형으로 돌리지 않고 보낸 글자 그대로, 변화형·참고 단어 없음, 응답에 of
+  assert.equal(looked.of, undefined, "an ordinary lookup has no of");
+  assert(lookupSent.system.includes("기본형: X") && lookupSent.system.includes("do not go back to X"), "lookup prompt explains tapped forms");
+  for (const bad of ["drop table;", 5, ["go"]]) {
+    res = await worker.fetch(req("/lookup", { body: { word: "went", of: bad } }), env);
+    assert.equal(res.status, 400, "lookup rejects a bad base word: " + JSON.stringify(bad));
+  }
+  upstream = lookupJson({
+    found: true, english: "go", suggestion: "", pos: "동사", korean: "갔다", ipa: "went", aliases: ["갔다"], examples: [{ english: "I went home.", korean: "나는 집에 갔다." }],
+    forms: { past: "went", pastParticiple: "gone", presentParticiple: "", thirdPerson: "", plural: "", comparative: "", superlative: "" },
+    similar: [{ english: "left", korean: "떠났다" }], opposite: [{ english: "came", korean: "왔다" }], family: [], note: "go의 과거형이에요.",
+  });
+  calls.length = 0;
+  looked = await (await worker.fetch(req("/lookup", { body: { word: " went ", of: " Go " } }), env)).json();
+  assert.equal(calls[0].body.messages[0].content, "단어: went\n기본형: Go", "form lookup names the base word");
+  assert.deepEqual(
+    [looked.found, looked.en, looked.of, looked.ko, looked.ipa, looked.examples.length, looked.forms, looked.similar, looked.refs, looked.note],
+    [true, "went", "Go", "갔다", "went", 1, [], [], [], "go의 과거형이에요."],
+    "form lookup keeps the form as written, no forms or reference words: " + JSON.stringify(looked),
+  );
+  calls.length = 0;
+  looked = await (await worker.fetch(req("/lookup", { body: { word: "Put", of: "put" } }), env)).json();
+  assert.deepEqual([calls[0].body.messages[0].content, looked.of, looked.en, looked.forms.length], ["단어: Put", undefined, "go", 2], "a form spelled like its base word is an ordinary lookup");
+  looked = await (await worker.fetch(req("/lookup", { body: { word: "apple", of: "" } }), env)).json();
+  assert.deepEqual([looked.found, looked.of], [true, undefined], "an empty base word is ignored");
   upstream = lookupJson({ found: false, english: "recieve", suggestion: "receive", pos: "", korean: "", ipa: "", aliases: [], examples: [], forms: { past: "x", pastParticiple: "", presentParticiple: "", thirdPerson: "", plural: "", comparative: "", superlative: "" }, similar: [{ english: "get", korean: "받다" }], opposite: [], family: [], note: "" });
   looked = await (await worker.fetch(req("/lookup", { body: { word: "recieve" } }), env)).json();
   assert.deepEqual([looked.found, looked.en, looked.suggestion, looked.ko, looked.aliases], [false, "recieve", "receive", "", []], "not found → suggestion");
