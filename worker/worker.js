@@ -340,7 +340,8 @@ const LOOKUP_SYSTEM = `You are a learner's English-Korean dictionary for Korean 
 - opposite: up to 3 English antonyms, each with a short Korean gloss (an empty array if none).
 - family: up to 4 words derived from the same root that are dictionary words themselves, usually another part of speech ("decide": decision, decisive; "high": height, highly; "interest": interesting, interested), each with a short Korean gloss. Never an inflected form already listed in forms (an empty array if none).
 - note: one short Korean sentence about anything the student should know (a very different second meaning, an informal word, a common confusion), or an empty string.
-When found is false, leave pos, korean, ipa, aliases, examples, similar, opposite and family empty and every form an empty string.`;
+When found is false, leave pos, korean, ipa, aliases, examples, similar, opposite and family empty and every form an empty string.
+When the message has a second line "기본형: X", the student tapped this word on the page of X, where it is listed as one of its inflected forms (past tense, past participle, -ing form, he/she/it form, plural, comparative or superlative). Explain that form itself and do not go back to X: english is the form exactly as given; pos is its part of speech; korean is what the form itself means, in the tense, number or degree of the form (went: 갔다, gone: 간 · 가 버린, going: 가는 · 가고 있는, goes: 간다, children: 아이들, higher: 더 높은, best: 가장 좋은); ipa and aliases are for the form and every example sentence uses the form itself; every form is an empty string and similar, opposite and family are empty arrays; note may say in one short Korean sentence how the form is used (for example "have, has 뒤에 써요").`;
 // 변화형: AI 응답의 칸 이름 → 앱에 주는 kind. 이 순서로 보여 준다(동사 → 명사 → 형용사).
 const LOOKUP_FORMS = [["past", "past"], ["pastParticiple", "pp"], ["presentParticiple", "ing"], ["thirdPerson", "third"], ["plural", "plural"], ["comparative", "comparative"], ["superlative", "superlative"]];
 // 참고 단어: 종류(= AI 응답의 칸 이름)와 개수 상한. 앱은 눌러서 그 단어를 찾는다.
@@ -2596,7 +2597,8 @@ async function tutorHelp(request, env, cors) {
   return json(200, { ...result, model: outcome.message.model || model, usage: usageOf(outcome.message) }, cors);
 }
 
-// 단어 찾기: POST /lookup {word} → {found, en, suggestion, pos, ko, ipa, aliases, examples:[{en,ko}], forms:[{kind,en}], similar, refs:[{kind,en,ko}], note, model, usage}.
+// 단어 찾기: POST /lookup {word, of?} → {found, en, suggestion, pos, ko, ipa, aliases, examples:[{en,ko}], forms:[{kind,en}], similar, refs:[{kind,en,ko}], note, of?, model, usage}.
+// of = 기본형: 앱이 그 단어 화면의 변화형 칩(went)을 눌렀을 때 보낸다. 그러면 기본형으로 돌리지 않고 그 꼴 자체를 풀이한다(en 은 보낸 글자 그대로, forms·refs 없음, 응답에 of).
 // forms 의 kind = past·pp·ing·third·plural·comparative·superlative, refs 의 kind = similar·opposite·family(파생어). similar 는 옛 앱용(비슷한 말의 글자만).
 async function lookupWord(request, env, cors) {
   let body;
@@ -2608,13 +2610,16 @@ async function lookupWord(request, env, cors) {
   const word = clean(body?.word).replace(/\s+/g, " ");
   if (!word) return json(400, { error: "bad_request", message: "word 필드에 찾을 영어 단어가 필요합니다." }, cors);
   if (!WORD_PATTERN.test(word)) return json(400, { error: "bad_request", message: `영어 단어만 찾을 수 있습니다: ‘${word.slice(0, 40)}’` }, cors);
+  let base = body?.of == null ? "" : clean(body.of).replace(/\s+/g, " ");
+  if (base && (typeof body.of !== "string" || !WORD_PATTERN.test(base))) return json(400, { error: "bad_request", message: "of 필드에는 기본형 영어 단어가 필요합니다." }, cors);
+  if (base.toLowerCase() === word.toLowerCase()) base = ""; // 기본형과 글자가 같은 꼴(put → put)은 보통 찾기
   const model = pickLookupModel(env);
   const outcome = await callAnthropic(env, model, {
     model,
     max_tokens: 2048,
     system: LOOKUP_SYSTEM,
     output_config: { effort: "low", format: { type: "json_schema", schema: LOOKUP_SCHEMA } },
-    messages: [{ role: "user", content: `단어: ${word}` }],
+    messages: [{ role: "user", content: `단어: ${word}` + (base ? `\n기본형: ${base}` : "") }],
   });
   if (outcome.failure) return json(outcome.failure.status, outcome.failure.body, cors);
   const read = readJsonMessage(outcome.message, cors, { refused: "AI가 이 단어의 처리를 거부했습니다.", truncated: "AI 응답이 잘렸습니다. 다시 시도해 주세요." });
@@ -2627,18 +2632,18 @@ async function lookupWord(request, env, cors) {
     .map((e) => ({ en: clean(e?.english).slice(0, 200), ko: clean(e?.korean).slice(0, 200) }))
     .filter((e) => e.en && e.ko)
     .slice(0, 3);
-  const head = clean(d.english).slice(0, 60) || word;
+  const head = base ? word : clean(d.english).slice(0, 60) || word; // 변화형 풀이는 보낸 글자 그대로(AI가 기본형으로 돌려 적어도)
   // 변화형: 한 칸에 하나(‘learned/learnt’처럼 둘을 적었으면 앞의 것), 단어 형식인 것만
   const forms = [];
   for (const [field, kind] of LOOKUP_FORMS) {
     const en = clean(d.forms?.[field]).split(/[\/,;]/)[0].trim();
-    if (found && WORD_PATTERN.test(en)) forms.push({ kind, en });
+    if (found && !base && WORD_PATTERN.test(en)) forms.push({ kind, en });
   }
   // 참고 단어(비슷한 말·반대말·파생어): 단어 형식인 것만, 찾은 단어 자신과 앞에 나온 단어는 빼고, 종류마다 상한까지
   const refs = [], seen = new Set([head.toLowerCase()]);
   for (const [kind, max] of LOOKUP_REFS) {
     let count = 0;
-    for (const item of found && Array.isArray(d[kind]) ? d[kind] : []) {
+    for (const item of found && !base && Array.isArray(d[kind]) ? d[kind] : []) {
       const en = clean(typeof item === "string" ? item : item?.english), key = en.toLowerCase();
       if (count >= max || !WORD_PATTERN.test(en) || seen.has(key)) continue;
       seen.add(key);
@@ -2659,6 +2664,7 @@ async function lookupWord(request, env, cors) {
     similar: refs.filter((r) => r.kind === "similar").map((r) => r.en), // 옛 앱은 이 목록(글자만)을 ‘비슷한 말’로 보여 준다
     refs,
     note: clean(d.note).slice(0, 200),
+    ...(base ? { of: base } : {}),
     model: outcome.message.model || model,
     usage: usageOf(outcome.message),
   }, cors);

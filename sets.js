@@ -415,10 +415,11 @@ if ("serviceWorker" in navigator)
 renderAiSettings();
 renderHome();
 // ---- 단어 찾기 (🔍 찾기 탭): AI 사전으로 뜻·발음·예문을 보여 주고 ‘찾아본 단어’ 세트에 넣는다 ----
-// 저장 키 daily_vocab_lookups_v1 = [{en, ko, ipa, pos, aliases, examples:[{en,ko}], forms:[{kind,en}], similar, refs:[{kind,en,ko}], note, firstAt, lastAt, count}] (최신순, 최대 500, 이 기기에만).
+// 저장 키 daily_vocab_lookups_v1 = [{en, ko, ipa, pos, aliases, examples:[{en,ko}], forms:[{kind,en}], similar, refs:[{kind,en,ko}], formOf?:{en, ko, kinds}, note, firstAt, lastAt, count}] (최신순, 최대 500, 이 기기에만).
 // 찾아본 단어 세트: id "lookup", 이름 ‘찾아본 단어’. 보통 세트라 시험·틀린 단어 복습·세트 동기화·보호자 화면에 그대로 보인다.
 // 같은 단어를 다시 찾으면 AI를 부르지 않고 저장된 결과를 보여 주며 횟수만 올린다. 시험 중에는 탭이 숨어 쓸 수 없다.
-// 결과 카드 아래의 변화형(과거형·비교급 등: 누르면 발음)과 참고 단어(비슷한 말·반대말·파생어: 누르면 그 단어를 찾는다 → 같은 길로 ‘찾아본 단어’ 세트에 들어가 시험·오늘의 단어로 이어진다).
+// 결과 카드 아래의 변화형(과거형·비교급 등)과 참고 단어(비슷한 말·반대말·파생어): 누르면 그 단어를 찾는다 → 같은 길로 ‘찾아본 단어’ 세트에 들어가 시험·오늘의 단어로 이어진다.
+// 변화형(went)은 Worker 에 기본형(of: go)을 함께 보내 그 꼴 자체의 뜻(갔다)을 받고, 결과에 formOf(어느 단어의 어떤 꼴인지)를 적어 둔다. 칩의 🔊는 넘어가지 않고 발음만.
 // forms 가 없는 저장 결과는 이 기능 전에 찾은 것이라, 다시 찾을 때 AI 연결이 있으면 한 번 새로 받아 채운다.
 const LOOKUPS_KEY = "daily_vocab_lookups_v1";
 const LOOKUP_SET_ID = "lookup";
@@ -434,6 +435,7 @@ let lookupBusy = false;
 let currentLookup = null;
 let lookupBackTo = null; // 참고 단어 칩으로 넘어왔을 때 앞 단어(‘← 앞 단어’ 버튼)
 let lookupOldWorker = false; // 응답에 forms 가 없는 옛 Worker: 이 창에서는 옛 저장 결과를 새로 받지 않는다(받아도 채워지지 않는다)
+let lookupNoFormPages = false; // 변화형 풀이(of)를 모르는 옛 Worker: 이 창에서는 변화형 칩이 전처럼 발음만 들려준다
 // 변화형 이름(Worker /lookup 의 forms[].kind)과 참고 단어 종류(refs[].kind) → 칩을 넣을 상자
 const LOOKUP_FORM_LABELS = { past: "과거형", pp: "과거분사", ing: "현재분사(-ing)", third: "3인칭 단수", plural: "복수형", comparative: "비교급", superlative: "최상급" };
 const LOOKUP_REF_BOXES = { similar: "lookupSimilar", opposite: "lookupOpposite", family: "lookupFamily" };
@@ -451,6 +453,14 @@ function lookupRefsOf(list) {
     .filter((r) => WORD_PATTERN.test(r.en))
     .slice(0, 12);
 }
+// 변화형으로 넘어가 찾은 낱말(went)에 적어 둔 기본형 정보: {en: 기본형, ko: 기본형의 뜻, kinds: 어떤 꼴인지} 또는 null
+function lookupFormOf(entry) {
+  const f = entry?.formOf;
+  if (!f || typeof f.en !== "string" || !WORD_PATTERN.test(clean(f.en))) return null;
+  const kinds = (Array.isArray(f.kinds) ? f.kinds : []).filter((k) => typeof k === "string" && LOOKUP_FORM_LABELS[k]);
+  return kinds.length ? { en: clean(f.en), ko: typeof f.ko === "string" ? clean(f.ko) : "", kinds } : null;
+}
+const lookupFormLabel = (kinds) => kinds.map((k) => LOOKUP_FORM_LABELS[k]).join(" · ");
 function writeLookups() {
   writeJson(LOOKUPS_KEY, lookups);
 }
@@ -500,33 +510,54 @@ function speakEnglish(text) {
 function lookupSetNumber(en) {
   return sets.find((s) => s.id === LOOKUP_SET_ID)?.words.find((w) => lookupKey(w.en) === lookupKey(en))?.id ?? null;
 }
-// 결과 카드 아래쪽: 변화형 칩(누르면 발음)과 참고 단어 칩(누르면 그 단어를 찾는다). 이미 찾아본 참고 단어에는 ✓.
+// 결과 카드 아래쪽: 기본형(변화형으로 넘어온 낱말일 때), 변화형 칩(낱말을 누르면 그 꼴의 뜻으로, 🔊는 발음)과 참고 단어 칩(누르면 그 단어를 찾는다). 이미 찾아본 단어에는 ✓.
 function renderLookupMore(entry) {
   const h = Shared.h;
+  const own = lookupKey(entry.en);
+  const stored = (en) => lookups.find((x) => lookupKey(x.en) === lookupKey(en));
+  const check = () => h("span", { "aria-hidden": "true" }, "✓");
+  const refChip = (en, ko) => {
+    const seen = Boolean(stored(en));
+    return h("button", { type: "button", class: "ref-chip" + (seen ? " seen" : ""), dataset: { word: en }, "aria-label": `${en}${ko ? " " + ko : ""} 찾아보기${seen ? " (찾아본 단어)" : ""}` },
+      h("b", null, en), ko ? h("small", null, ko) : null, seen ? check() : null);
+  };
+  // 변화형으로 넘어온 낱말(went): ‘go의 과거형’과 기본형으로 가는 칩
+  const base = lookupFormOf(entry);
+  const baseBox = $("lookupBase");
+  baseBox.textContent = "";
+  if (base) {
+    $("lookupBaseTitle").textContent = `${base.en}의 ${lookupFormLabel(base.kinds)}`;
+    baseBox.append(refChip(base.en, stored(base.en)?.ko || base.ko));
+  }
+  $("lookupBaseBox").classList.toggle("hidden", !base);
   const forms = lookupFormsOf(entry.forms);
   const formsBox = $("lookupForms");
   formsBox.textContent = "";
+  let formLinks = 0;
   for (const f of forms) {
     const label = LOOKUP_FORM_LABELS[f.kind];
-    formsBox.append(h("button", { type: "button", class: "form-chip", dataset: { say: f.en }, "aria-label": `${label} ${f.en} 발음 듣기` }, h("small", null, label), h("b", null, f.en), h("span", { "aria-hidden": "true" }, "🔊")));
+    const link = lookupKey(f.en) !== own; // 기본형과 글자가 같은 꼴(put → put)은 넘어갈 곳이 없어 글자만
+    const seen = link && Boolean(stored(f.en));
+    const inside = [h("small", null, label), h("b", null, f.en), seen ? check() : null];
+    if (link) formLinks++;
+    formsBox.append(
+      h("span", { class: "form-chip" + (seen ? " seen" : "") },
+        link
+          ? h("button", { type: "button", class: "form-word", dataset: { word: f.en }, "aria-label": `${label} ${f.en} 뜻 보기${seen ? " (찾아본 단어)" : ""}` }, inside)
+          : h("span", { class: "form-word" }, inside),
+        h("button", { type: "button", class: "form-say", dataset: { say: f.en }, "aria-label": `${f.en} 발음 듣기` }, "🔊")),
+    );
   }
   $("lookupFormsBox").classList.toggle("hidden", !forms.length);
   // 이 기능 전에 저장된 결과에는 refs 가 없고 비슷한 말(글자만)만 있다
-  const own = lookupKey(entry.en);
   const refs = lookupRefsOf(Array.isArray(entry.refs) ? entry.refs : (entry.similar || []).map((en) => ({ kind: "similar", en }))).filter((r) => lookupKey(r.en) !== own);
   for (const [kind, id] of Object.entries(LOOKUP_REF_BOXES)) {
     const box = $(id);
     box.textContent = "";
-    for (const r of refs.filter((x) => x.kind === kind)) {
-      const seen = lookups.some((x) => lookupKey(x.en) === lookupKey(r.en));
-      box.append(
-        h("button", { type: "button", class: "ref-chip" + (seen ? " seen" : ""), dataset: { word: r.en }, "aria-label": `${r.en}${r.ko ? " " + r.ko : ""} 찾아보기${seen ? " (찾아본 단어)" : ""}` },
-          h("b", null, r.en), r.ko ? h("small", null, r.ko) : null, seen ? h("span", { "aria-hidden": "true" }, "✓") : null),
-      );
-    }
+    for (const r of refs.filter((x) => x.kind === kind)) box.append(refChip(r.en, r.ko));
     $(id + "Box").classList.toggle("hidden", !box.childElementCount);
   }
-  $("lookupRefsHelp").classList.toggle("hidden", !refs.length);
+  $("lookupRefsHelp").classList.toggle("hidden", !refs.length && !base && !formLinks);
 }
 // from: 참고 단어 칩으로 넘어왔을 때의 앞 단어(‘← 앞 단어’ 버튼으로 돌아간다)
 function renderLookupResult(entry, saved, from = "") {
@@ -593,6 +624,20 @@ function openRelatedWord(word) {
   window.scrollTo({ top: 0, behavior: "smooth" });
   lookupWord(word, { from });
 }
+// 변화형 칩의 낱말(went): 그 꼴 자체의 뜻 화면으로 넘어간다(‘갔다’, go의 과거형). 참고 단어와 같은 길이라 ‘찾아본 단어’ 세트에도 들어간다.
+function openFormWord(word) {
+  if (lookupBusy || !word || !currentLookup) return;
+  const base = currentLookup;
+  const kinds = [...new Set(lookupFormsOf(base.forms).filter((f) => lookupKey(f.en) === lookupKey(word)).map((f) => f.kind))]; // walked = 과거형 · 과거분사
+  if (!kinds.length) return;
+  if (lookupNoFormPages && !lookups.some((x) => lookupKey(x.en) === lookupKey(word))) {
+    speakEnglish(word);
+    return;
+  }
+  $("lookupInput").value = word;
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  lookupWord(word, { from: base.en, formOf: { en: base.en, ko: base.ko, kinds } });
+}
 // 찾기 탭을 열 때와 목록이 바뀔 때. 최근 50개만 그린다.
 function renderLookup() {
   $("lookupCount").textContent = lookups.length + "개";
@@ -640,11 +685,13 @@ function renderLookup() {
   }
 }
 // options.from: 참고 단어 칩으로 넘어올 때의 앞 단어(결과 카드에 ‘← 앞 단어’, 브라우저 기록에 새 항목)
+// options.formOf: 변화형 칩으로 넘어올 때 {en: 기본형, ko, kinds} — 기본형으로 돌리지 않고 그 꼴 자체를 찾는다
 async function lookupWord(raw, options = {}) {
   if (lookupBusy) return;
   const word = String(raw || "").trim().replace(/\s+/g, " ");
   const out = $("lookupStatus");
   const from = options.from || "";
+  const formOf = options.formOf || null;
   if (!word) {
     setFeedback(out, "bad", "찾을 영어 단어를 입력하거나 말해 주세요.");
     return;
@@ -663,7 +710,7 @@ async function lookupWord(raw, options = {}) {
   const showCached = () => show(rememberLookup(cached), "info", "전에 찾아본 단어라 바로 보여 줘요.");
   const config = aiConfig();
   // 변화형·반대말이 생기기 전에 저장된 결과(forms 없음)는 AI 연결이 있으면 한 번 새로 받아 채운다. 받지 못하면 저장된 것을 그대로 보여 준다.
-  const refresh = Boolean(cached && !Array.isArray(cached.forms) && config && !lookupOldWorker && navigator.onLine !== false);
+  const refresh = Boolean(cached && !formOf && !Array.isArray(cached.forms) && config && !lookupOldWorker && navigator.onLine !== false);
   if (cached && !refresh) {
     showCached();
     return;
@@ -679,7 +726,7 @@ async function lookupWord(raw, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
   try {
-    const r = await aiRequest(config, "/lookup", { word }, controller.signal);
+    const r = await aiRequest(config, "/lookup", formOf ? { word, of: formOf.en } : { word }, controller.signal);
     const detailed = Array.isArray(r?.forms); // 새 Worker 는 변화형이 없는 단어에도 빈 목록을 준다
     if (!detailed) lookupOldWorker = true;
     const ko = typeof r?.ko === "string" ? clean(r.ko) : "";
@@ -692,6 +739,14 @@ async function lookupWord(raw, options = {}) {
       if (!from) $("lookupResult").classList.add("hidden"); // 칩으로 넘어오다 못 찾으면 보던 단어는 그대로 둔다
       if (suggestion && WORD_PATTERN.test(suggestion)) $("lookupInput").value = suggestion; // 철자 제안을 입력칸에 넣어 ‘찾기’만 누르면 되게
       setFeedback(out, "bad", `‘${word}’의 뜻을 찾지 못했어요.` + (suggestion ? ` 혹시 ‘${suggestion}’인가요? 입력칸에 넣어 두었으니 ‘찾기’를 눌러 보세요.` : " 철자를 확인해 주세요.") + (r?.note ? " " + clean(r.note) : ""));
+      return;
+    }
+    // 변화형 풀이를 모르는 옛 Worker 는 of 를 무시하고 기본형(go)의 결과를 준다: 저장하지 않고 보던 단어에서 발음만 들려준다
+    if (formOf && !(typeof r.of === "string" && lookupKey(r.of) === lookupKey(formOf.en) && lookupKey(r.en) === lookupKey(word))) {
+      lookupNoFormPages = true;
+      $("lookupInput").value = currentLookup?.en || word;
+      speakEnglish(word);
+      setFeedback(out, "info", `‘${formOf.en}’의 ${lookupFormLabel(formOf.kinds)} ‘${word}’ — 발음을 들려줘요.`);
       return;
     }
     const fresh = {
@@ -710,6 +765,7 @@ async function lookupWord(raw, options = {}) {
       // 기본형이 다른 단어로 돌아왔다(children → child): 옛 결과는 그대로 두되 다시 받지 않게 표시한다
       if (cached && lookupKey(fresh.en) !== lookupKey(cached.en)) cached.forms = [];
     }
+    if (formOf) fresh.formOf = { en: formOf.en, ko: formOf.ko || "", kinds: formOf.kinds };
     const entry = rememberLookup(fresh);
     show(entry, "good", `‘${entry.en}’을(를) 찾았어요.`);
   } catch (e) {
@@ -739,10 +795,11 @@ $("lookupMic").onclick = () =>
     lookupWord(transcript);
   });
 $("lookupHear").onclick = () => currentLookup && speakEnglish(currentLookup.en);
-// 결과 카드의 칩: 변화형은 발음, 참고 단어는 그 단어 찾기
+// 결과 카드의 칩: 변화형의 🔊는 발음, 변화형 낱말은 그 꼴의 뜻으로, 참고 단어(기본형 칩 포함)는 그 단어 찾기
 $("lookupResult").addEventListener("click", (e) => {
-  const form = e.target.closest(".form-chip"), ref = e.target.closest(".ref-chip");
-  if (form) speakEnglish(form.dataset.say);
+  const say = e.target.closest(".form-say"), form = e.target.closest("button.form-word"), ref = e.target.closest(".ref-chip");
+  if (say) speakEnglish(say.dataset.say);
+  else if (form) openFormWord(form.dataset.word);
   else if (ref) openRelatedWord(ref.dataset.word);
 });
 // ‘← 앞 단어’: 칩으로 쌓인 기록 항목이면 뒤로 가기와 같게, 아니면(탭을 다녀온 뒤 등) 저장된 결과를 바로 보여 준다
