@@ -362,7 +362,8 @@ const { pathToFileURL } = require("url");
   upstream = lookupJson({
     found: true, english: " Weight ", suggestion: "", pos: "명사", korean: "무게 · 체중", ipa: "[weɪt]", aliases: ["무게", "체중", "무게", ""],
     examples: [{ english: "What is your weight?", korean: "네 몸무게는 얼마니?" }, { english: "", korean: "x" }, { english: "The box has a heavy weight.", korean: "그 상자는 무겁다." }, { english: "Four.", korean: "넷." }],
-    similar: ["mass", "heaviness", "drop table;"], note: "",
+    forms: { past: "", pastParticiple: "", presentParticiple: "", thirdPerson: "", plural: "", comparative: "", superlative: "" },
+    similar: [{ english: "mass", korean: "질량" }, { english: "heaviness", korean: "무거움" }, { english: "drop table;", korean: "x" }], opposite: [], family: [], note: "",
   });
   res = await worker.fetch(req("/lookup", { body: { word: " weight " } }), env);
   assert.equal(res.status, 200);
@@ -379,9 +380,46 @@ const { pathToFileURL } = require("url");
   assert(lookupSent.system.includes("Keep the part of speech") && !lookupSent.system.includes("stem forms"), "lookup aliases keep the part of speech");
   assert(lookupSent.system.includes("dictionary") && lookupSent.messages[0].content === "단어: weight", "lookup prompt: " + lookupSent.messages[0].content);
   assert(lookupSent.output_config.format.schema.required.includes("examples") && lookupSent.output_config.effort === "low", "lookup schema/effort");
-  upstream = lookupJson({ found: false, english: "recieve", suggestion: "receive", pos: "", korean: "", ipa: "", aliases: [], examples: [], similar: [], note: "" });
+  // 변화형·참고 단어: 스키마와 프롬프트
+  const lookupSchema = lookupSent.output_config.format.schema;
+  assert(["forms", "similar", "opposite", "family"].every((k) => lookupSchema.required.includes(k)), "lookup schema requires forms and reference words");
+  assert.deepEqual(lookupSchema.properties.forms.required, ["past", "pastParticiple", "presentParticiple", "thirdPerson", "plural", "comparative", "superlative"], "form fields");
+  assert.deepEqual(lookupSchema.properties.opposite.items.required, ["english", "korean"], "reference words carry a gloss");
+  assert(lookupSent.system.includes("pastParticiple") && lookupSent.system.includes("comparative and superlative") && lookupSent.system.includes("antonyms") && lookupSent.system.includes("derived from the same root"), "lookup prompt asks for forms, antonyms and derived words");
+  assert.deepEqual([looked.forms, looked.refs], [[], [{ kind: "similar", en: "mass", ko: "질량" }, { kind: "similar", en: "heaviness", ko: "무거움" }]], "noun without special forms: no forms, similar words with glosses");
+  // 동사: 과거형·과거분사·현재분사·3인칭 단수 순서, ‘둘 중 하나’는 앞의 것, 단어가 아닌 것은 버림, 자기 자신·겹치는 참고 단어 제외, 종류별 상한
+  upstream = lookupJson({
+    found: true, english: "go", suggestion: "", pos: "동사", korean: "가다", ipa: "ɡoʊ", aliases: ["가다"], examples: [],
+    forms: { past: " went ", pastParticiple: "gone/been", presentParticiple: "going", thirdPerson: "goes", plural: "12", comparative: "", superlative: "" },
+    similar: [{ english: "move", korean: "움직이다" }, { english: "Go", korean: "가다" }, { english: "travel", korean: "여행하다" }, { english: "leave", korean: "떠나다" }, { english: "head", korean: "향하다" }, { english: "proceed", korean: "나아가다" }],
+    opposite: [{ english: "come", korean: "오다" }, { english: "stay", korean: "머무르다" }, { english: "move", korean: "움직이다" }, { english: "stop", korean: "멈추다" }, { english: "arrive", korean: "도착하다" }],
+    family: [{ english: "going", korean: "가기" }, { english: "", korean: "x" }, { english: "ongoing", korean: "\t진행 중인 " }],
+    note: "",
+  });
+  looked = await (await worker.fetch(req("/lookup", { body: { word: "went" } }), env)).json();
+  assert.deepEqual(looked.forms, [{ kind: "past", en: "went" }, { kind: "pp", en: "gone" }, { kind: "ing", en: "going" }, { kind: "third", en: "goes" }], "verb forms in order, cleaned: " + JSON.stringify(looked.forms));
+  assert.deepEqual(looked.similar, ["move", "travel", "leave", "head"], "similar stays a plain list for old apps (the word itself dropped, 4 at most)");
+  assert.deepEqual(
+    looked.refs.map((r) => r.kind + ":" + r.en + ":" + r.ko),
+    ["similar:move:움직이다", "similar:travel:여행하다", "similar:leave:떠나다", "similar:head:향하다", "opposite:come:오다", "opposite:stay:머무르다", "opposite:stop:멈추다", "family:going:가기", "family:ongoing:진행 중인"],
+    "reference words: " + JSON.stringify(looked.refs),
+  );
+  // 형용사: 비교급·최상급(두 단어도 됨)
+  upstream = lookupJson({
+    found: true, english: "careful", suggestion: "", pos: "형용사", korean: "조심하는", ipa: "ˈkerfəl", aliases: ["조심하는"], examples: [],
+    forms: { past: "", pastParticiple: "", presentParticiple: "", thirdPerson: "", plural: "", comparative: "more careful", superlative: "most careful" },
+    similar: [], opposite: [{ english: "careless", korean: "부주의한" }], family: [{ english: "carefully", korean: "조심스럽게" }], note: "",
+  });
+  looked = await (await worker.fetch(req("/lookup", { body: { word: "careful" } }), env)).json();
+  assert.deepEqual([looked.forms, looked.similar, looked.refs.map((r) => r.kind)], [[{ kind: "comparative", en: "more careful" }, { kind: "superlative", en: "most careful" }], [], ["opposite", "family"]], "adjective forms");
+  // 옛 형식(글자만 적은 similar, forms 없음)도 읽는다
+  upstream = lookupJson({ found: true, english: "apple", suggestion: "", pos: "명사", korean: "사과", ipa: "", aliases: [], examples: [], similar: ["fruit"], note: "" });
+  looked = await (await worker.fetch(req("/lookup", { body: { word: "apple" } }), env)).json();
+  assert.deepEqual([looked.forms, looked.similar, looked.refs], [[], ["fruit"], [{ kind: "similar", en: "fruit", ko: "" }]], "plain similar list still read");
+  upstream = lookupJson({ found: false, english: "recieve", suggestion: "receive", pos: "", korean: "", ipa: "", aliases: [], examples: [], forms: { past: "x", pastParticiple: "", presentParticiple: "", thirdPerson: "", plural: "", comparative: "", superlative: "" }, similar: [{ english: "get", korean: "받다" }], opposite: [], family: [], note: "" });
   looked = await (await worker.fetch(req("/lookup", { body: { word: "recieve" } }), env)).json();
   assert.deepEqual([looked.found, looked.en, looked.suggestion, looked.ko, looked.aliases], [false, "recieve", "receive", "", []], "not found → suggestion");
+  assert.deepEqual([looked.forms, looked.similar, looked.refs], [[], [], []], "not found → no forms or reference words");
   upstream = lookupJson({ found: true, english: "zzz", suggestion: "", pos: "", korean: "  ", ipa: "", aliases: [], examples: [], similar: [], note: "모르는 단어" });
   looked = await (await worker.fetch(req("/lookup", { body: { word: "zzz" } }), env)).json();
   assert.deepEqual([looked.found, looked.note], [false, "모르는 단어"], "found without a meaning counts as not found");

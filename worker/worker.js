@@ -321,7 +321,7 @@ const DEFINE_SCHEMA = {
   additionalProperties: false,
 };
 
-// 단어 찾기(/lookup): 아이가 공부하다 만난 모르는 단어 하나의 뜻·품사·발음·허용 답안·예문·비슷한 말. 못 찾으면 found:false + 철자 제안.
+// 단어 찾기(/lookup): 아이가 공부하다 만난 모르는 단어 하나의 뜻·품사·발음·허용 답안·예문·변화형(과거형·비교급 등)·비슷한 말·반대말·파생어. 못 찾으면 found:false + 철자 제안.
 const LOOKUP_SYSTEM = `You are a learner's English-Korean dictionary for Korean middle-school students. The user sends one English word or short phrase that the student met while studying. Output JSON:
 - found: true when the input is a real English word or phrase you can define; false when it is misspelled, not English, or unknown to you.
 - english: the word in its base dictionary form (lowercase unless it is a proper noun) when found; otherwise the input as given.
@@ -331,9 +331,21 @@ const LOOKUP_SYSTEM = `You are a learner's English-Korean dictionary for Korean 
 - ipa: the American English pronunciation in IPA without brackets.
 - aliases: 1 to 10 short Korean answers that should count as correct in a quiz: each meaning without its parenthetical context plus common synonyms in the same sense. Keep the part of speech of the meaning: for a verb or adjective meaning never list the bare noun ("수정" is wrong for "수정하다", "행복" is wrong for "행복한"), and for a noun meaning never list a 하다 verb. No duplicates, no English.
 - examples: 2 or 3 short, natural example sentences that a middle-school student can read (under 12 words each), the most common sense first, each with a natural Korean translation.
-- similar: up to 4 English synonyms or closely related words the student may also meet (an empty array if none).
+- forms: the inflected forms the student has to memorize for the main part of speech in pos, one American English form each, and an empty string for every form that does not apply:
+  past, pastParticiple and presentParticiple (the -ing form) for a verb or phrasal verb ("go": went, gone, going; "give up": gave up, given up, giving up);
+  thirdPerson (the he/she/it present form) only when it is not simply the verb plus s (goes, studies, has, watches);
+  comparative and superlative for an adjective or adverb that can be compared (higher and highest, better and best, more careful and most careful);
+  plural only when it is not simply the noun plus s (children, knives, boxes, cities, sheep).
+- similar: up to 4 English synonyms or near-synonyms the student may also meet, each with a short Korean gloss in the form workbooks print meanings (an empty array if none).
+- opposite: up to 3 English antonyms, each with a short Korean gloss (an empty array if none).
+- family: up to 4 words derived from the same root that are dictionary words themselves, usually another part of speech ("decide": decision, decisive; "high": height, highly; "interest": interesting, interested), each with a short Korean gloss. Never an inflected form already listed in forms (an empty array if none).
 - note: one short Korean sentence about anything the student should know (a very different second meaning, an informal word, a common confusion), or an empty string.
-When found is false, leave pos, korean, ipa, aliases, examples and similar empty.`;
+When found is false, leave pos, korean, ipa, aliases, examples, similar, opposite and family empty and every form an empty string.`;
+// 변화형: AI 응답의 칸 이름 → 앱에 주는 kind. 이 순서로 보여 준다(동사 → 명사 → 형용사).
+const LOOKUP_FORMS = [["past", "past"], ["pastParticiple", "pp"], ["presentParticiple", "ing"], ["thirdPerson", "third"], ["plural", "plural"], ["comparative", "comparative"], ["superlative", "superlative"]];
+// 참고 단어: 종류(= AI 응답의 칸 이름)와 개수 상한. 앱은 눌러서 그 단어를 찾는다.
+const LOOKUP_REFS = [["similar", 4], ["opposite", 3], ["family", 4]];
+const LOOKUP_REF_SCHEMA = { type: "array", items: { type: "object", properties: { english: { type: "string" }, korean: { type: "string" } }, required: ["english", "korean"], additionalProperties: false } };
 const LOOKUP_SCHEMA = {
   type: "object",
   properties: {
@@ -345,10 +357,18 @@ const LOOKUP_SCHEMA = {
     ipa: { type: "string" },
     aliases: { type: "array", items: { type: "string" } },
     examples: { type: "array", items: { type: "object", properties: { english: { type: "string" }, korean: { type: "string" } }, required: ["english", "korean"], additionalProperties: false } },
-    similar: { type: "array", items: { type: "string" } },
+    forms: {
+      type: "object",
+      properties: Object.fromEntries(LOOKUP_FORMS.map(([field]) => [field, { type: "string" }])),
+      required: LOOKUP_FORMS.map(([field]) => field),
+      additionalProperties: false,
+    },
+    similar: LOOKUP_REF_SCHEMA,
+    opposite: LOOKUP_REF_SCHEMA,
+    family: LOOKUP_REF_SCHEMA,
     note: { type: "string" },
   },
-  required: ["found", "english", "suggestion", "pos", "korean", "ipa", "aliases", "examples", "similar", "note"],
+  required: ["found", "english", "suggestion", "pos", "korean", "ipa", "aliases", "examples", "forms", "similar", "opposite", "family", "note"],
   additionalProperties: false,
 };
 function pickLookupModel(env) {
@@ -2576,7 +2596,8 @@ async function tutorHelp(request, env, cors) {
   return json(200, { ...result, model: outcome.message.model || model, usage: usageOf(outcome.message) }, cors);
 }
 
-// 단어 찾기: POST /lookup {word} → {found, en, suggestion, pos, ko, ipa, aliases, examples:[{en,ko}], similar, note, model, usage}.
+// 단어 찾기: POST /lookup {word} → {found, en, suggestion, pos, ko, ipa, aliases, examples:[{en,ko}], forms:[{kind,en}], similar, refs:[{kind,en,ko}], note, model, usage}.
+// forms 의 kind = past·pp·ing·third·plural·comparative·superlative, refs 의 kind = similar·opposite·family(파생어). similar 는 옛 앱용(비슷한 말의 글자만).
 async function lookupWord(request, env, cors) {
   let body;
   try {
@@ -2606,16 +2627,37 @@ async function lookupWord(request, env, cors) {
     .map((e) => ({ en: clean(e?.english).slice(0, 200), ko: clean(e?.korean).slice(0, 200) }))
     .filter((e) => e.en && e.ko)
     .slice(0, 3);
+  const head = clean(d.english).slice(0, 60) || word;
+  // 변화형: 한 칸에 하나(‘learned/learnt’처럼 둘을 적었으면 앞의 것), 단어 형식인 것만
+  const forms = [];
+  for (const [field, kind] of LOOKUP_FORMS) {
+    const en = clean(d.forms?.[field]).split(/[\/,;]/)[0].trim();
+    if (found && WORD_PATTERN.test(en)) forms.push({ kind, en });
+  }
+  // 참고 단어(비슷한 말·반대말·파생어): 단어 형식인 것만, 찾은 단어 자신과 앞에 나온 단어는 빼고, 종류마다 상한까지
+  const refs = [], seen = new Set([head.toLowerCase()]);
+  for (const [kind, max] of LOOKUP_REFS) {
+    let count = 0;
+    for (const item of found && Array.isArray(d[kind]) ? d[kind] : []) {
+      const en = clean(typeof item === "string" ? item : item?.english), key = en.toLowerCase();
+      if (count >= max || !WORD_PATTERN.test(en) || seen.has(key)) continue;
+      seen.add(key);
+      count++;
+      refs.push({ kind, en, ko: clean(typeof item === "string" ? "" : item?.korean).slice(0, 40) });
+    }
+  }
   return json(200, {
     found,
-    en: (clean(d.english).slice(0, 60) || word),
+    en: head,
     suggestion: found ? "" : clean(d.suggestion).slice(0, 60),
     pos: found ? clean(d.pos).slice(0, 20) : "",
     ko: found ? ko : "",
     ipa: found ? clean(d.ipa).replace(/^\[|\]$/g, "").slice(0, 80) : "",
     aliases: found ? strings(d.aliases, 10, 60) : [],
     examples: found ? examples : [],
-    similar: found ? strings(d.similar, 4, 40).filter((s) => WORD_PATTERN.test(s)) : [],
+    forms,
+    similar: refs.filter((r) => r.kind === "similar").map((r) => r.en), // 옛 앱은 이 목록(글자만)을 ‘비슷한 말’로 보여 준다
+    refs,
     note: clean(d.note).slice(0, 200),
     model: outcome.message.model || model,
     usage: usageOf(outcome.message),
